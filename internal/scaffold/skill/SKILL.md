@@ -1,0 +1,76 @@
+---
+name: iridium-admin-panels
+description: Builds Iridium admin panels in a Laravel for Go app through the iridiumlaravel plugin: resources on laraveldriver, sign-in, policies, live updates, validation, files, notifications and queued bulk actions, and their tests. Use when adding or changing anything under iridium/, or the plugin's setup in bootstrap/app.go.
+---
+
+# Iridium admin panels (iridiumlaravel)
+
+Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-laravel` plugin serves them on Laravel's router, on Laravel's database, users, policies, queue and disks. Read `iridium.md` beside this file, Iridium's own guide, for Iridium itself: resources, tables, forms, pages, actions and its alias generator. This skill covers what the plugin adds.
+
+## Layout
+
+- `bootstrap/app.go` lists the plugin in `Options.Packages`: `var admin = iridiumlaravel.New(panels.NewAdminApp).SignInWithLaravel[models.User]()`. Its options chain there: `RelayDatabase()`, `Notifications()`, `InGroup(iridiumlaravel.Web)` (the default) or `Bare`, `Without(...)` for Laravel middleware the panels skip, `Favicon()`.
+- `iridium/panels/` holds `NewAdminApp`, the app the plugin serves, and `NewAdminPanel`, the panel at `/admin`.
+- `iridium/resources/<model>_resource/` is one package per resource. `laravel iridium:make-resource Post` writes one and adds it to the panel; `go generate` then writes `resource_iridium.go`, the typed helpers (`Table`, `Form`, `TextColumn("Title")`): never edit that file, and run `go generate` again after changing the model's fields.
+- `urls.Route(ctx, "iridium.admin")` links to the panel at `/admin`.
+
+## Data
+
+- `laraveldriver.New[models.Post]()` reads and writes Laravel models, on the request's database and transaction; model events fire as they do for `model.Create`, `model.Update` and `model.Delete`.
+- Narrow what a user finds with `WithQueryContext(func(ctx context.Context, q *model.Builder[models.Post]) *model.Builder[models.Post] { ... })`, for example by `models.CurrentUser(ctx)`. A selection for a bulk action keeps only rows the user can find.
+- In an Iridium callback, `ctx.GetRequest().Context()` is the Laravel request's context: pass it to `model`, `db`, `queue` and `storage` calls.
+
+## Signing in
+
+- `SignInWithLaravel[U]()`: Laravel's session signs users in, on the plugin's page at `/admin/login`, or the app's own with `UseAppLogin()`. `Only(ability)` limits who may use the panels; `VerifiedEmail()`, `NameAsLogin()` and `SignInLimit(...)` adjust the page.
+- In Iridium callbacks, `ctx.UserAs[*models.User]()` gives the Laravel user when `*models.User` implements Iridium's `user.IUser`, and `ctx.UserAs[*iridiumlaravel.User[models.User]]()` otherwise.
+- `Users(users, identifier)` has Iridium sign users in itself, from Laravel's user store.
+
+## Authorization
+
+- Gate with Laravel abilities, the app's policies: `CanAccess(iridiumlaravel.Page(policies.ViewAnyPost()))` on a page, `CanAccess(iridiumlaravel.Record(policies.UpdatePost))` on a record's pages, `Can(iridiumlaravel.Row(policies.DeletePost))` on row actions, `Can(iridiumlaravel.Bulk(policies.UpdatePost))` on bulk actions (every selected row must pass), `iridiumlaravel.For[C](ability)` for other callbacks, and `iridiumlaravel.Allows(ctx, ability)` inline.
+- Gate with `Can` and `CanAccess`, not only `HiddenFn`: a hidden button's route can still be requested.
+
+## Validation
+
+- A form runs the same rules as the Laravel handler: `Validate(laravelrules.ValidateWith[models.Post, posts.StorePost](...))`, with the form struct from the handler package. The submitted model is copied into the form struct field by field of the same Go name, and each failing field's messages go to the Iridium field of the same Go path.
+- Options: `laravelrules.Map(func(m *models.Post, f *posts.StorePost) {...})` fills fields whose names differ (their messages show as the form's); `laravelrules.Prepare(func(ctx *ctxform.FormSubmit[models.Post], f *posts.StorePost) error {...})` sets what the rules need besides the values, such as the record an edit form saves, so `Unique` ignores it; `laravelrules.Authorize()` runs the form struct's authorization.
+- One field's rules, checked as the user types: `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`. A database rule there queries on every check: keep `Unique` and `Exists` in `ValidateWith`, which runs on submit.
+
+## Files
+
+- `FormFileUpload("Image", laravelfiles.Disk("public")).Path("posts")` stores uploads on a Laravel disk, `s3` included. The column holds the file's name (`<id>.<ext>`); its path on the disk is `laravelfiles.Path("posts", post.Image)`.
+- Show files with `ImageColumn("Image").StateFn(laravelfiles.ColumnURL[models.Post](disk, "posts"))` and `DisplayURL` in forms.
+- Delete a model's files in a listener on `model.Deleted[T]`.
+- Several servers: `laravelfiles.Disk("s3").TempOn("s3")`, so uploads wait on a disk they share.
+
+## Live updates
+
+- `iridiumlaravel.Live[models.Post]("posts")` in `listeners.All` refreshes the components with that FEID (`Table(d).ID("posts").Live()`) when a post changes; `Track[T]("post", key)` warns forms editing a record that changed.
+- `iridiumlaravel.Refresh(ctx, "posts")` after writes that fire no model events, such as bulk queries.
+- `RelayDatabase()` carries updates from queue workers, commands and other servers to every server's browsers.
+
+## Notifications and queued work
+
+- `Notifications()` gives users an inbox in the panels. From Laravel, send a notification whose `Messages` include `Channels: []any{iridiumlaravel.Message{Title: "...", Type: "success", Inbox: true, Toast: true}}`. From Iridium code, `notification.New("...").PersistContext(ctx, user)`, never `Persist`, which has no database to write to.
+- A bulk action queues its work: `iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{UserID: me.GetID(), Title: "Published 3 posts", Refresh: []string{"posts"}})`, or `StartWorkflow`. Jobs carry IDs, not models, and are in `jobs.All`. `Done`'s user is told in their inbox and with a toast; toast "queued" in the action itself with `notification.New("...").Send(ctx)`.
+- `iridiumlaravel.Progress("posts")` in a job's `Middleware() []queue.Middleware` refreshes those components as each job finishes.
+
+## Flags and cache
+
+- `iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports)` gates while a Laravel feature flag is on; `Active(ctx, flag)` inline. Under `Users`, define the panels' flags `ForGuests`.
+- `iridiumlaravel.Cached(ctx, key, ttl, fn)` caches a widget's data in Laravel's cache.
+
+## Testing
+
+- Write feature tests with the app's `tests.New(t)`: `client.NewBrowser().ActingAs(&user)` signs that user in to the panels too.
+- Iridium's forms and actions post as htmx does: load the page, then post to the action with `HX-Request: true` and the page's `X-CSRF-Token` response header.
+- Toasts and refreshes go over the user's event stream, not the response: watch `sse.GlobalBroker.Relay(func(e sse.Envelope) {...})` to assert on them.
+- `iridiumtest.NewFakeS3(t, bucket).Env()` gives an `s3` disk on an in-memory bucket.
+- A process serves one Iridium app, built from the first app's plugin options.
+
+## Footguns
+
+- `APP_KEY` must be set: the plugin derives Iridium's keys from it.
+- Iridium's routes skip Laravel's CSRF middleware: Iridium checks its own token.
+- Don't call Iridium's `Serve`: Laravel serves the panels.

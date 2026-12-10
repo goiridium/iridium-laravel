@@ -1,0 +1,132 @@
+name: CI
+
+# Off until the owner turns it on, as in Iridium: every job is skipped unless
+# the repository variable IRIDIUM_CI_ENABLED is "true" (Settings > Secrets and
+# variables > Actions > Variables). IRIDIUM_CI_RUNNER picks the runner label;
+# it defaults to ubuntu-latest.
+#
+# While github.com/goiridium/iridium is private, the secret GOIRIDIUM_TOKEN
+# must hold a token that can read it, such as a fine-grained token with
+# read-only access to its contents. Pull requests from forks get no secrets,
+# so they can't fetch Iridium until it is public.
+#
+# Pull requests and pushes to main test the versions in go.mod. The weekly run
+# (or a manual one) also tests the newest releases of Laravel for Go and
+# Iridium, so their breaking changes show up here before users meet them.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GOPRIVATE: github.com/goiridium/*
+  GOWORK: 'off'
+
+jobs:
+  test:
+    name: Test (${{ matrix.versions }})
+    if: vars.IRIDIUM_CI_ENABLED == 'true' && !github.event.pull_request.draft
+    runs-on: ${{ vars.IRIDIUM_CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # go.mod: the versions the module requires. newest: the latest
+        # releases, on the weekly and manual runs only.
+        versions: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["go.mod", "newest"]' || '["go.mod"]') }}
+    env:
+      HAS_IRIDIUM_TOKEN: ${{ secrets.GOIRIDIUM_TOKEN != '' }}
+    # laraveldriver's PostgreSQL tests create and drop databases of their own
+    # on this server. Service containers need a Linux runner with Docker, as
+    # Iridium's own CI does.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: iridium
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: iridium_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U iridium -d iridium_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The job's own token would otherwise be sent to every github.com
+          # URL, in place of GOIRIDIUM_TOKEN.
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            demo/go.sum
+
+      - name: Read access to Iridium
+        if: env.HAS_IRIDIUM_TOKEN == 'true'
+        env:
+          GOIRIDIUM_TOKEN: ${{ secrets.GOIRIDIUM_TOKEN }}
+        run: git config --global url."https://x-access-token:${GOIRIDIUM_TOKEN}@github.com/goiridium/".insteadOf "https://github.com/goiridium/"
+
+      # @upgrade, unlike @latest, never moves to an older version than go.mod
+      # has, such as a release below a newer pre-release.
+      - name: Newest Laravel for Go and Iridium
+        if: matrix.versions == 'newest'
+        run: |
+          for dir in . demo; do
+            (cd "$dir" && go get go.laravel.com@upgrade github.com/goiridium/iridium@upgrade && go mod tidy)
+          done
+          go list -m go.laravel.com github.com/goiridium/iridium
+
+      - name: Formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Plugin
+        env:
+          LARAVELDRIVER_POSTGRES_URL: postgres://iridium:secret@localhost:5433/iridium_test?sslmode=disable
+        run: |
+          go vet ./...
+          go test -count=1 -race ./...
+
+      - name: Demo
+        working-directory: demo
+        env:
+          DATABASE_URL: sqlite:storage/database.sqlite
+        run: |
+          go vet ./...
+          go test -count=1 -race ./...
+
+      # Checks only a served binary can show: startup notices, a long event
+      # stream, a stalled body, and stopping with a stream open.
+      - name: Serve the demo
+        working-directory: demo
+        run: |
+          cp .env.example .env
+          sed -i 's|^DATABASE_URL=.*|DATABASE_URL=sqlite:storage/database.sqlite|' .env
+          go build -o app .
+          ./app key:generate
+          ./app migrate --force
+          ../scripts/check-serve.sh

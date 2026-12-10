@@ -1,0 +1,119 @@
+// Package signinpage renders the sign-in page SignInWithLaravel serves at
+// each panel's /login. It is Iridium's own login page, in Iridium's layout
+// and styles, as a plain form that posts to Laravel.
+package signinpage
+
+import (
+	"github.com/goiridium/iridium/config"
+	"github.com/goiridium/iridium/i18n"
+	"github.com/goiridium/iridium/view/blocks/fields"
+	"github.com/goiridium/iridium/view/root"
+)
+
+// FormID is the sign-in form's id: its button sits after it, as in
+// Iridium's login page.
+const FormID = "iridium-laravel-sign-in"
+
+// Page is what the sign-in page shows.
+type Page struct {
+	// Action is where the form posts: the page's own URL, keeping its
+	// ?to= page to return to.
+	Action string
+	// Token is Laravel's CSRF token for the session.
+	Token string
+	// Email is the address the last failed attempt entered.
+	Email string
+	// Remember keeps "Remember me" ticked after a failed attempt.
+	Remember bool
+	// Notice is shown above the form, such as a request to verify the email
+	// address.
+	Notice string
+	// Errors are each field's messages from the last failed attempt.
+	Errors map[string][]string
+}
+
+templ (p Page) Component() {
+	@root.Root() {
+		<div data-login-container data-iridium-laravel-sign-in>
+			<div data-login-brand>
+				@config.Config.AppIcon.Component()
+				<span>{ config.Config.AppName }</span>
+			</div>
+			<div data-login-card>
+				<div data-login-header>
+					<h1 data-login-title>{ i18n.T(ctx, "ui.example.welcome_back") }</h1>
+					<p data-login-subtitle>{ i18n.T(ctx, "ui.example.sign_in_subtitle") }</p>
+				</div>
+				if p.Notice != "" {
+					<div class="ir-validation-message" role="alert" data-sign-in-notice>
+						<p class="ir-validation-message-primary">{ p.Notice }</p>
+					</div>
+				}
+				<div data-login-form>
+					<form id={ FormID } class="ir-form grid-cols-1" method="post" action={ templ.SafeURL(p.Action) }>
+						<input type="hidden" name="_token" value={ p.Token }/>
+						@field("email", "Email", p.Errors["email"]) {
+							<input
+								type="email"
+								name="email"
+								id="email"
+								value={ p.Email }
+								autocomplete="username"
+								required
+								autofocus
+								class="ir-input"
+								aria-invalid?={ len(p.Errors["email"]) > 0 }
+								if len(p.Errors["email"]) > 0 {
+									aria-describedby={ fields.ValidationMessageID("email") }
+								}
+							/>
+						}
+						@field("password", "Password", p.Errors["password"]) {
+							<input
+								type="password"
+								name="password"
+								id="password"
+								autocomplete="current-password"
+								required
+								class="ir-input"
+								aria-invalid?={ len(p.Errors["password"]) > 0 }
+								if len(p.Errors["password"]) > 0 {
+									aria-describedby={ fields.ValidationMessageID("password") }
+								}
+							/>
+						}
+						<div class="col-span-1" data-grid-item>
+							<div class="ir-field-wrapper">
+								<div class="ir-field-label-row">
+									<label class="ir-field-label" for="remember">
+										<input type="checkbox" class="ir-input" id="remember" name="remember" value="1" checked?={ p.Remember }/>
+										<span class="ir-field-label-inner">Remember me</span>
+									</label>
+								</div>
+							</div>
+						</div>
+					</form>
+					<button class="ir-btn-primary" type="submit" form={ FormID }>
+						{ i18n.T(ctx, "ui.example.login") }
+					</button>
+				</div>
+			</div>
+		</div>
+	}
+}
+
+templ field(id, label string, errors []string) {
+	<div class="col-span-1" data-grid-item>
+		<div class="ir-field-wrapper">
+			<div class="ir-field-label-row">
+				<label class="ir-field-label" id={ id + "-label" } for={ id }>
+					<span class="ir-field-label-inner">{ label }</span>
+				</label>
+			</div>
+			<div class="ir-input-wrapper">
+				{ children... }
+			</div>
+		</div>
+		@fields.ValidationMessages(id, errors)
+	</div>
+}

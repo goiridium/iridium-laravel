@@ -1,0 +1,42 @@
+package iridiumlaravel
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+
+	iconfig "github.com/goiridium/iridium/config"
+	"github.com/goiridium/iridium/core/iridium"
+	"github.com/goiridium/iridium/core/page/example"
+	"github.com/goiridium/iridium/core/panel"
+	"github.com/goiridium/iridium/network/middleware"
+)
+
+// errWidget is what /admin/_test/panic panics with.
+var errWidget = errors.New("the widget broke")
+
+// AdminApp is the tests' Iridium app: a panel at /admin with Iridium's
+// example dashboard, a route beneath it that reports what Iridium sees of a
+// request, and one that panics behind Iridium's Recovery. A process builds
+// one Iridium app, from the first test that registers the plugin, so every
+// test of the package serves this one.
+func AdminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp {
+	mux.Handle("GET /admin/_test/panic", middleware.Recovery(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(errWidget)
+	})))
+	mux.HandleFunc("GET /admin/_test/request", func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		fmt.Fprintf(w, "addr=%s\n", host)
+		for _, c := range r.Cookies() {
+			fmt.Fprintf(w, "cookie %s=%s\n", c.Name, c.Value)
+		}
+	})
+	p := panel.New(mux).
+		ID("admin").
+		Path("admin").
+		PanelItems(example.GetDefaultDashboard()).
+		Middleware(middleware.Recovery, middleware.SecurityHeaders, middleware.CSRF).
+		PanelMiddleware(middleware.Compression, middleware.Spa, middleware.ErrorPages)
+	return iridium.NewApp(cfg).RegisterPanels(p)
+}

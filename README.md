@@ -1,1 +1,363 @@
-# laravel
+# Iridium for Laravel (Go)
+
+Serves [Iridium](https://goiridium.dev) admin panels inside a [Laravel for Go](https://github.com/laravel/go-framework)
+app, as a Laravel package. Iridium core does not import Laravel; this module imports both.
+
+Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, unreleased, 2026-12-10, against
+`go.laravel.com v0.3.0` and Iridium `v0.3.0-alpha.5` with the core changes in
+[Iridium core changes](#iridium-core-changes), which are on a local Iridium branch until they are released.
+
+## Install
+
+```sh
+go get github.com/goiridium/iridium-laravel
+go run github.com/goiridium/iridium-laravel/cmd/iridium-laravel install
+laravel iridium:make-resource Post
+laravel serve   # then open /admin
+```
+
+`install` writes an admin panel at `/admin` (`iridium/panels`), lists the plugin in `bootstrap/app.go` by editing its
+syntax tree, and adds the `iridium-admin-panels` agent skill to `.agents/skills/` and `AGENTS.md`. When `models.User`
+is a Laravel user (it has `auth.Authenticatable`'s methods), the panels sign users in with Laravel's session. It keeps
+files that are there; `--force` writes them again. After upgrading the plugin, `laravel iridium:install --skill`
+writes the skill again and changes nothing else.
+
+`iridium:make-resource Post` writes `iridium/resources/post_resource` (a table, forms and pages on
+[`laraveldriver`](#models)), adds it to the admin panel's items, and runs `go generate` for the typed helpers Iridium's
+alias generator writes (`--no-generate` leaves that to you).
+
+By hand, the plugin is a package in `bootstrap/app.go`:
+
+```go
+var admin = iridiumlaravel.New(panels.NewAdminApp).SignInWithLaravel[models.User]()
+
+laravel.Options{
+	// ...
+	Packages: []laravel.Package{admin},
+}
+
+// iridium/panels/app.go
+func NewAdminApp(mux *http.ServeMux, cfg *config.IridiumConfig) *iridium.IridiumApp {
+	return iridium.NewApp(cfg).RegisterPanels(NewAdminPanel(mux))
+}
+```
+
+## What the plugin does
+
+Laravel registers its packages in every process: the server, workers, each command, and once more inside
+`laravel.Migrations`. Iridium allows one app per process, so the first `Register` builds it and every `Register`
+mounts it.
+
+Building:
+
+1. fills in the Iridium settings the app left at their defaults, from Laravel's: `AppKey` and `AppEncryptionKey`
+   (HKDF from `APP_KEY`, separate keys), `APP_NAME`, the environment (`local` → development, `testing` → test,
+   `staging` and `production` → production), UTC, storage paths under Laravel's base path, and the log level.
+   Cookie settings stay Iridium's, which are stricter than Laravel's;
+2. with `WithGORM()` only, for panels still on Iridium's `gormdriver`: opens GORM on `DATABASE_URL` without
+   connecting, through Laravel's own driver (SQLite or Postgres) so both pools share Laravel's settings, and calls
+   `gormdriver.SetGlobalDB`. Other databases need `WithGORM(iridiumlaravel.GORMDialector(...))`. Panels on
+   [`laraveldriver`](#models) use Laravel's own pool;
+3. calls the builder, then `Initialize`s Iridium on a mux of its own, watching the patterns it registers.
+
+Mounting puts those patterns on Laravel's router (`/admin`, `/admin/{path...}`, `/static/assets/{path...}`,
+`/static/registered/{path...}`):
+
+- The routes are Bare by default; `SignInWithLaravel` and `InGroup(iridiumlaravel.Web)` put them in the Web group,
+  with Laravel's session and signed-in user. Laravel's CSRF check is skipped there (Iridium has its own), and
+  `Without(...)` skips more of the Web group's middleware. `/static/...` stays Bare either way.
+- Each mount of a top-level path has a route name, so `urls.Route(ctx, "iridium.admin")` links to the panel at
+  `/admin`.
+- Iridium's cookies are added to `EncryptCookies.Except`, so Laravel neither drops nor encrypts them.
+- Laravel's body limits become Iridium's own caps: 10 MiB, and `MaxMultiPartFormSizeBytes` for uploads.
+- A request with a body gets Iridium's read timeout (30 s by default). Event streams get no timeout.
+- Iridium sees the visitor's address as Laravel works it out from its trusted proxies.
+- Stopping the server closes Iridium's event streams, so an open admin tab doesn't hold up the stop.
+- `/favicon.ico` is mounted only with `.Favicon()`, so Laravel's `public/favicon.ico` stays served.
+
+In an Iridium callback, `ctx.GetRequest().Context()` is the Laravel request's context: pass it to `model`, `db`,
+`queue` and `storage`. `iridiumlaravel.WebRequest(ctx)` gives the `*web.Request` itself, for Laravel APIs that take
+one.
+
+An app that replaces `EncryptCookies` keeps Iridium's cookies in its exceptions:
+
+```go
+m.Web.Replace(middleware.EncryptCookies{Except: iridiumlaravel.CookieNames(admin.Config())})
+```
+
+## Signing in
+
+`SignInWithLaravel[models.User]()` shares Laravel's sign-in: whoever `auth.Session[U]` (in the web middleware) has
+signed in is the panels' user, and Iridium keeps no session of its own. A Laravel logout, a changed password or a user
+the app's `Users` provider no longer finds counts on the next request. The plugin serves a sign-in page at each panel's
+`/login`, throttled with Laravel's rate limiter, and the user menu's "Log out" ends the Laravel session through a
+signed link. Its options:
+
+- `UseAppLogin()` signs users in on the app's own `login` route instead, returning them to their page.
+- `Only(ability)` admits only the users a Laravel ability allows, such as admins.
+- `VerifiedEmail()` admits only users who verified their email address.
+- `NameAsLogin()` names the first panel's sign-in page `login`, so the app's own pages sign in there too.
+- `SignInLimit(rate.PerMinute(n))` sets how many failed sign-ins an address may have from one IP.
+
+When `*models.User` implements Iridium's `user.IUser`, `ctx.UserAs[*models.User]()` gives the Laravel user in Iridium's
+callbacks; otherwise it is a `*iridiumlaravel.User[models.User]`.
+
+`Users(users, identifier)` keeps Iridium's own sign-in and sessions, in the Bare group, for Laravel's users: signing in
+to the panels doesn't sign in to the app.
+
+## Authorization
+
+Gate with Laravel abilities, such as the app's policies:
+
+```go
+ListPage(...).CanAccess(iridiumlaravel.Page(policies.ViewAnyPost()))
+EditPage(...).CanAccess(iridiumlaravel.Record(policies.UpdatePost))
+RowAction("Delete").Can(iridiumlaravel.Row(policies.DeletePost))
+BulkAction("Publish").Can(iridiumlaravel.Bulk(policies.UpdatePost)) // every selected row must pass
+```
+
+`For[C](ability)` fits any other callback, and `Allows(ctx, ability)` checks inline. `ConfirmPassword[T]()` is a
+field for an action's modal form that accepts only the user's own password, checked with Laravel's `hash.Check` and
+throttled in Laravel's cache, so a destructive action can ask for it first.
+
+## Models
+
+`laraveldriver` is an Iridium driver on Laravel's ORM (`go.laravel.com/model`). A panel's tables and forms then use
+the app's own pool and transactions, and its models' hooks, events and scopes:
+
+```go
+posts := laraveldriver.New[models.Post]().
+	WithQuery(models.Published).
+	Saves[models.Comment]("Comments")
+
+post_resource.New(posts)
+```
+
+`WithQuery` takes a Laravel scope, and every read, update and delete stays within it; `WithQueryContext` builds the
+scope from the request, for example from `models.CurrentUser(ctx)`. `Saves` registers a relationship the post's form
+edits.
+
+- A model is a Laravel model: a struct with an `ID` field, whose relationships are `model`-tagged fields. Iridium's
+  names map to Laravel's: the field `CountryCode` is the column `country_code`, and `Author.Name` loads `author`.
+- Queries run on the database the context carries: on a request, the app's, which Laravel sets on every request.
+  `On(conn)` binds the driver for code outside one, and still joins a transaction the context carries.
+- Filters, search and sorts on columns work as `gormdriver`'s do: a filter compares a field in its own type, and the
+  search matches the rows where any searched column holds the text, ignoring case, with `%` and `_` taken literally.
+  A field through a relationship needs a Laravel query of its own (`WithFilter`, `WithSearch`, `WithSort`); without
+  one it is an error, as is an unknown name.
+- Writes go through `model.Create`, `model.Update` (the columns that changed) and `model.Delete`, one transaction
+  per call, so hooks and events run. An update or delete outside the driver's scopes is `driver.ErrNotFound`, and so
+  is an edit that would move a record out of them. `WithFastDelete()` deletes with one statement instead, without
+  hooks or events.
+- Relationships are saved only when registered with `Saves`: has_many, has_one and belongs_to. An edit that names a
+  relationship that isn't registered leaves it alone, with one warning in the log. Many-to-many can't be saved yet.
+- On Postgres, an upsert that creates a record with its own ID moves the key's sequence past it.
+
+## Validation
+
+A form runs the same rules as the Laravel handler, from the handler's form struct (`laravelrules`):
+
+```go
+Form(d).Validate(laravelrules.ValidateWith[models.Post, posts.StorePost](laravelrules.Prepare(editing)))
+```
+
+The submitted model is copied into the form struct field by field of the same Go name, Laravel's validator runs its
+`Rules`, and each failing field's messages go to the Iridium field of the same Go path (`items.1.name` to
+`Items[1].Name`). `Map` fills fields whose names differ, `Prepare` sets what the rules need besides the values (such
+as the record an edit saves, so `Unique` ignores it), and `Authorize` runs the form struct's authorization. One field's
+rules, checked as the user types, are `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title",
+rule.Max(255)))`.
+
+## Files
+
+`laravelfiles` stores Iridium's uploads on Laravel's disks, `s3` included:
+
+```go
+images := laravelfiles.Disk("public")
+FormFileUpload("Image", images).Path("posts")
+ImageColumn("Image").StateFn(laravelfiles.ColumnURL[models.Post](images, "posts"))
+```
+
+The column holds the file's name; its path on the disk is `laravelfiles.Path("posts", name)`. A file's URL is the
+disk's own (public, signed or presigned) or, for a disk Laravel doesn't serve, the plugin's signed file route
+(`iridium.files`). Uploads wait on Laravel's `local` disk, or on a disk several servers share with `TempOn("s3")`, and
+an hourly tick deletes the abandoned ones.
+
+## Live updates
+
+```go
+// listeners/listeners.go
+var All = slices.Concat(
+	[]laravel.Listener{laravel.Listen(HandleExample)},
+	// Refresh Table(d).ID("posts").Live() whenever a post is saved or deleted.
+	iridiumlaravel.Live[models.Post]("posts"),
+	// Warn forms editing a post (Form(d).ID("post").WarnOnRecordChange()) that it changed.
+	iridiumlaravel.Track[models.Post]("post", func(p models.Post) string { return strconv.FormatInt(p.ID, 10) }),
+)
+```
+
+`Live` and `Track` listen for Laravel's model events in whichever process writes: a request, a job or a command. An
+app's own event refreshes components by implementing `Refresher`, and `Refresh(ctx, "posts")` follows writes that fire
+no model events, such as bulk queries. Iridium's broker reaches only the browsers connected to its own process;
+`RelayDatabase()` carries updates, toasts and notifications from queue workers, commands and other servers through a
+table in the app's database, which the plugin migrates.
+
+## Notifications and queued work
+
+`Notifications()` gives the panels Iridium's inbox, kept in `iridium_notifications`, and registers the `iridium`
+notification channel, so Laravel code reaches a user's inbox and open pages with a `Message`:
+
+```go
+notification.Messages{Channels: []any{iridiumlaravel.Message{
+	Title: "Your posts are live", Type: "success", Inbox: true, Toast: true,
+}}}
+```
+
+Iridium code persists with `Notification.PersistContext(ctx, users...)`. Work a panel queues tells its user how it
+ended:
+
+```go
+iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{
+	UserID: me.GetID(), Title: "Published 3 posts", Refresh: []string{"posts"},
+})
+```
+
+`StartWorkflow` does the same for a workflow, and `Progress("posts")` as job middleware refreshes as each job lands.
+
+## Feature flags and cache
+
+`Feature[*ctxpanel.PanelPage](features.Reports)` gates a page while a Laravel feature flag is on, and `Active(ctx,
+flag)` checks one inline. `Cached(ctx, key, ttl, fn)` is `cache.Remember` for widget callbacks. Iridium's callbacks
+can't return an error, so these report theirs to Laravel: the flag is then off, and the cached value is the zero
+value.
+
+## Logs, errors and tracing
+
+Iridium logs through `slog`, so Laravel's log settings apply: `LOG_LEVEL=info,iridium/core/logger=debug` shows
+Iridium's debug lines. What Iridium logs while the app is built, such as its development notice, is held and logged
+once a server or worker starts, so commands like `./app list` stay quiet. A panic Iridium's `Recovery` catches goes to
+Laravel's error reporting as a `*web.PanicError`, and with tracing on each Iridium request gets a span named by
+Iridium's own route, under Laravel's span for the mount.
+
+## Tests
+
+`iridiumtest.New` is `laraveltest.New` with `APP_ENV=testing` and `laraveltest.RefreshDatabase`: each test gets a
+migrated database, and every query, the app's included, runs in a transaction that rolls back when the test ends.
+Panels on `laraveldriver` query the request's database, so they read and write the test's rows.
+
+```go
+func TestAdminsSeeThePosts(t *testing.T) {
+	client := iridiumtest.New(t, bootstrap.Options())
+	admin := client.Create(factories.User, func(u *models.User) { u.IsAdmin = true })
+	client.NewBrowser().ActingAs(&admin).Get("/admin/post").AssertOK() // ActingAs signs in to the panels too
+}
+```
+
+- Iridium's forms and actions post as htmx does: load the page, then post with `HX-Request: true` and the page's
+  `X-CSRF-Token` response header.
+- Toasts and refreshes go over the user's event stream, not the response: `sse.GlobalBroker.Relay(fn)` sees them.
+- `iridiumtest.NewFakeS3(t, bucket)` is an in-memory bucket; its `Env()` points the `s3` disk at it.
+- Iridium is built once per process, from the first client's settings, and every client mounts that app: tests that
+  need other plugin settings go in a package of their own. A GORM pool (`WithGORM`) can't see a test's transaction:
+  test `gormdriver` panels with `laraveltest.New` on a migrated database file, without `RefreshDatabase`.
+
+The plugin's own checks are `go test -race ./...` here and in `demo/`, and `scripts/check-serve.sh`, which serves
+the built demo binary and checks what package tests can't: startup notices, a long event stream, a stalled body and
+stopping with a stream open. Setting `LARAVELDRIVER_POSTGRES_URL` (such as
+`postgres://postgres@localhost:5432/postgres`) also runs the driver's suites on Postgres; they create and drop
+databases of their own there. `internal/scaffold`'s tests build an application the commands installed into.
+
+## Iridium core changes
+
+The plugin needs these Iridium changes, built on the local branch `claude/laravel-hooks`, which `go.work` uses until
+they are released. Each is framework-neutral and optional for other apps; [`core-issues/`](core-issues/) has a draft
+issue for each, none filed.
+
+| # | Change | For |
+|---|---|---|
+| C1 | External sign-in: `UserResolver`, `LoginURL`, `LogoutURL`, `ErrExternalAuth`; tokens rotate when the user changes | `SignInWithLaravel` |
+| C2 | User lookups with the request's context (`user.ContextLookup`) | `Users`, `SignInWithLaravel` |
+| C3 | The login page honours a local `?return=` | sign-in returns to the page asked for |
+| C5 | A form `Validate` hook and `FieldErrors` | `laravelrules.ValidateWith` |
+| C6 | `ctxrules.Context` | `laravelrules.Check` |
+| C7 | `files.ContextBinder` and `files.FileStater` | `laravelfiles` |
+| C9 | `files.SweepTemp` | the upload sweep |
+| C10 | `Broker.Relay`, `Deliver` and `Resync` | `RelayDatabase` |
+| C11 | `middleware.OnPanic`; SSE logs through Iridium's logger | panics in Laravel's error reporting |
+| C15 | The inbox's store gets the request's context (`notification.Bind`, `PersistContext`) | `Notifications` |
+
+## Known gaps
+
+- **A stalled form body before routing.** Laravel's `SpoofMethods` reads up to 64 KiB of each form POST before
+  routing, with no deadline, and Laravel's server sets no read timeout. A client that stalls partway through a form
+  holds its connection until it leaves, on every route, Iridium's included. Only Laravel can fix it (plan §8, ask
+  10); until then, a reverse proxy with a body timeout covers it.
+- **Many-to-many relationships aren't saved** by `laraveldriver` yet: what an Iridium form holds for one is an open
+  question (plan, Q19).
+- **Every denial is a 403** without the ability's message (core change C4 isn't built).
+- **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).
+- **The relay is the database only.** A Redis relay can follow when an app needs lower latency; toasts and
+  notifications sit in the relay table for a minute.
+
+## Demo
+
+`demo/` is the stock `laravel/go` skeleton with the plugin: a `Post` model with an owner, a policy, an image and a
+Laravel handler; its resource on `laraveldriver`, with live updates, validation from the handler's form struct, row and
+bulk actions (a bulk Publish runs as a queued batch) and an inbox. Run it:
+
+```sh
+cd demo
+cp .env.example .env && ./app key:generate   # after the first build
+# in .env: DATABASE_URL=sqlite:storage/database.sqlite, SERVER_PORT=8410
+go build . && ./app migrate && ./app db:seed && ./app serve
+./app queue:work   # in another terminal: runs the bulk actions' jobs
+# http://localhost:8410/admin, seeded users test@example.com (admin) and author@example.com, password "password"
+```
+
+`demo/tests/feature` holds its feature tests, and `demo/tests/e2e` its end-to-end tests: a Go test that runs two
+servers, a worker and commands on one database, and Playwright specs that give each test a server of its own:
+
+```sh
+cd demo/tests/e2e
+npm install && npx playwright install chromium
+npx playwright test
+```
+
+## What the spike showed
+
+| Check | Result |
+|---|---|
+| Mount Iridium under Laravel's router | Works. `route.Handle("/admin/{path...}", mux)`; `route:list` shows the routes |
+| Iridium assets | Served (`/static/assets/...`) |
+| Sign in to Iridium against Laravel's `users` table | Works. Laravel's bcrypt hashes verify in Iridium |
+| Iridium table/form on a Laravel model and migration | Works. GORM and Laravel agree on table name and snake_case columns |
+| Laravel reads rows Iridium wrote | Works |
+| Laravel global `TrimStrings` / `ConvertEmptyStrings` | Don't touch Iridium's input (they transform Laravel's parsed input only) |
+| `SecurityHeaders` | No duplicates: Laravel keeps headers a response already sets |
+| SSE live updates | A stream stayed open past 45 s. Laravel's route timeout never applies to a raw handler, which runs as the response stream after the timed part, so `Timeout(0)` changes nothing. A Laravel handler's `model.Create` + `sse.GlobalBroker.UpdateByFEID` refreshed the open Iridium table |
+| Web group: Iridium's own cookies | Still work. `EncryptCookies` drops undecryptable cookies from Laravel's view only, not from the raw `*http.Request` |
+| Web group: Laravel's signed-in user inside Iridium | Works. `auth.ID(ctx.GetRequest().Context())` in a page's `TitleFn` returned the Laravel user |
+
+### Problems the spike found, and what the plugin does
+
+- **GORM can't share Laravel's pool.** It is only reachable from a request or `App.Context`, after packages
+  register, and `gormdriver.New` panics without a DB while panels are built. `laraveldriver` replaces GORM: it
+  finds Laravel's pool through each call's context. `WithGORM` still opens a second pool for `gormdriver` panels,
+  through Laravel's own driver so it has Laravel's settings; MySQL needs the `GORMDialector` option.
+- **Timestamps.** GORM wrote local time (`... -0500 EST`); Laravel writes UTC. The plugin sets GORM's `NowFunc` to
+  UTC, and Laravel's SQLite driver sets `_time_format=sqlite`. Rows written before the fix keep the old format.
+- **`/favicon.ico`.** Iridium always registers it and 404s without one, hiding Laravel's `public/favicon.ico`. It is
+  no longer mounted unless `.Favicon()` is called.
+- **Trailing slashes.** Laravel trims them before the handler sees the path, so ServeMux redirected
+  `/static/assets/` to itself. Static prefixes are now mounted only as `{path...}`.
+- **Iridium boots for every CLI command** (`list`, `migrate`...), since `Register` runs for them too. The build
+  opens no connection, and its notices are now logged only by servers and workers.
+- **Iridium's `user.IUser` has no context**, so its lookups can't use Laravel's `model` package (which finds the
+  database through a context). The spike's `User` used GORM for them; the demo's now uses the app's context,
+  captured as the app builds, until core change C2 (see Known gaps).
+
+## Next
+
+[INTEGRATION-PLAN.md](INTEGRATION-PLAN.md) is the full plan: ten phases, the Iridium core changes they need (each
+with a plugin-only fallback), and the decisions left to the owner. The research behind it is in
+[`research/`](research/).

@@ -1,0 +1,10 @@
+// Local development: builds the plugin and its demo against the Iridium
+// worktree that holds the core hooks the plugin needs (see core-issues/),
+// until they are released. CI sets GOWORK=off.
+go 1.27.4
+
+use (
+	.
+	./demo
+	../iridium/.claude/worktrees/laravel-hooks
+)

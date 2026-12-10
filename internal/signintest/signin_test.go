@@ -1,0 +1,509 @@
+// Package signintest tests SignInWithLaravel. A process serves one Iridium
+// app, built by the first application's plugin, so these tests have a
+// package of their own, whose app signs users in with Laravel's session.
+// Each test's plugin carries its own options to the requests it serves.
+package signintest
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/hash"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/rate"
+	"go.laravel.com/routing"
+	"go.laravel.com/schema"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
+
+	iconfig "github.com/goiridium/iridium/config"
+	"github.com/goiridium/iridium/core/context/ctxbase"
+	"github.com/goiridium/iridium/core/iridium"
+	"github.com/goiridium/iridium/core/page/example"
+	"github.com/goiridium/iridium/core/panel"
+	"github.com/goiridium/iridium/network/middleware"
+
+	iridiumlaravel "github.com/goiridium/iridium-laravel"
+	"github.com/goiridium/iridium-laravel/iridiumtest"
+)
+
+// User is the test app's user. Its pointer doesn't implement Iridium's
+// user.IUser, so the panels get an *iridiumlaravel.User[User].
+type User struct {
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	Email           string     `json:"email"`
+	EmailVerifiedAt *time.Time `json:"email_verified_at"`
+	Password        string     `json:"-"`
+	RememberToken   *string    `json:"-"`
+	Admin           bool       `json:"admin"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+func (u User) AuthPassword() string   { return u.Password }
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+	return *u.RememberToken
+}
+func (u User) HasVerifiedEmail() bool       { return u.EmailVerifiedAt != nil }
+func (u User) EmailForVerification() string { return u.Email }
+
+const password = "correct horse battery staple"
+
+var migrations = []db.Migration{{Name: "0001_create_users_table", Run: func(ctx context.Context) error {
+	return schema.Create(ctx, "users", func(table *schema.Blueprint) {
+		table.ID()
+		table.String("name")
+		table.String("email").Unique()
+		table.Timestamp("email_verified_at").Nullable()
+		table.String("password")
+		table.Boolean("admin").Default(false)
+		table.RememberToken()
+		table.Timestamps()
+	})
+}}}
+
+// adminApp is a panel at /admin that requires sign-in, with two test routes
+// beneath it: what Iridium makes of the request's user, and Iridium's own
+// logout as a panel's menu action runs it.
+func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp {
+	mux.HandleFunc("GET /admin/_test/user", func(w http.ResponseWriter, r *http.Request) {
+		ctx := ctxbase.NewContext(r, w)
+		found, ok := ctx.User()
+		switch u := found.(type) {
+		case nil:
+			fmt.Fprint(w, "iridium: guest")
+		case *iridiumlaravel.User[User]:
+			fmt.Fprintf(w, "iridium: user %d %s", u.GetID(), u.Model.Email)
+		default:
+			fmt.Fprintf(w, "iridium: unexpected %T (found %t)", u, ok)
+		}
+	})
+	mux.HandleFunc("GET /admin/_test/logout", func(w http.ResponseWriter, r *http.Request) {
+		ctx := ctxbase.NewContext(r, w)
+		if err := ctx.LogoutUser(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	})
+	p := panel.New(mux).
+		ID("admin").
+		Path("admin").
+		PanelItems(example.GetDefaultDashboard()).
+		Middleware(middleware.Recovery, middleware.SecurityHeaders, middleware.CSRF).
+		PanelMiddleware(middleware.Compression, middleware.Spa, middleware.ErrorPages)
+	p.AuthMiddleware(middleware.RequireUserAccount)
+	return iridium.NewApp(cfg).RegisterPanels(p)
+}
+
+// serve returns a client for an app that signs in to the admin panel through
+// plugin. Its web routes are /whoami, which tells who Laravel has signed in,
+// /app-logout, which logs out with Laravel, and any in routes.
+func serve(t *testing.T, plugin *iridiumlaravel.Plugin, routes ...func(route *routing.Router)) *laraveltest.Client {
+	t.Helper()
+	options := laravel.Options{
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/whoami", func(r *web.Request) *web.Response {
+				return web.Text("laravel: user " + auth.ID(r))
+			})
+			route.Get("/app-logout", func(r *web.Request) *web.Response {
+				if err := auth.Logout(r); err != nil {
+					return web.Fail(err)
+				}
+				return web.Text("logged out")
+			})
+			for _, add := range routes {
+				add(route)
+			}
+		}},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(auth.Session[User]{}) },
+		Migrations: migrations,
+		Packages:   []laravel.Package{plugin},
+	}
+	return iridiumtest.New(t, options, laraveltest.Env(map[string]string{
+		"DATABASE_URL":   "sqlite:storage/test.sqlite",
+		"SESSION_DRIVER": "memory",
+		"CACHE_STORE":    "memory",
+		"BCRYPT_ROUNDS":  "4",
+	}))
+}
+
+// createUser adds a verified user with the test password.
+func createUser(t *testing.T, client *laraveltest.Client, email string, change ...func(*User)) User {
+	t.Helper()
+	hashed, err := hash.Make(client.Context(), password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified := client.Now()
+	u := User{Name: "Ada", Email: email, Password: hashed, EmailVerifiedAt: &verified}
+	for _, c := range change {
+		c(&u)
+	}
+	if err := model.Create(client.Context(), &u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+var tokenField = regexp.MustCompile(`name="_token" value="([^"]+)"`)
+
+// signIn loads the sign-in page at page and posts its form, as a browser
+// does, with the given fields on top of the form's token.
+func signIn(t *testing.T, client *laraveltest.Client, page, email, pass string, fields ...string) *webtest.Response {
+	t.Helper()
+	res := client.Get(page)
+	m := tokenField.FindStringSubmatch(res.Body)
+	if m == nil {
+		t.Fatalf("GET %s answered %d without the sign-in form:\n%s", page, res.Status, res.Body)
+	}
+	form := url.Values{"_token": {html.UnescapeString(m[1])}, "email": {email}, "password": {pass}}
+	for i := 0; i+1 < len(fields); i += 2 {
+		form.Set(fields[i], fields[i+1])
+	}
+	return client.WithoutRedirects().Post(page, form)
+}
+
+// location is a response's redirect: its Location, or an htmx response's
+// HX-Redirect.
+func location(t *testing.T, res *webtest.Response) string {
+	t.Helper()
+	if to := res.Header.Get("HX-Redirect"); to != "" {
+		return to
+	}
+	to := res.Header.Get("Location")
+	if to == "" {
+		t.Fatalf("expected a redirect, got %d:\n%s", res.Status, res.Body)
+	}
+	if u, err := url.Parse(to); err == nil && u.Host != "" {
+		return u.RequestURI()
+	}
+	return to
+}
+
+func expectLocation(t *testing.T, res *webtest.Response, want string) {
+	t.Helper()
+	if got := location(t, res); got != want {
+		t.Errorf("redirected to %q, want %q", got, want)
+	}
+}
+
+func TestOneSignInServesTheAppAndThePanels(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+	direct := client.WithoutRedirects()
+
+	// A guest goes to the sign-in page, with the page to come back to.
+	guest := direct.Get("/admin/")
+	expectLocation(t, guest, "/admin/login?to=%2Fadmin%2F")
+	client.Get("/admin/_test/user").AssertSee("iridium: guest")
+
+	expectLocation(t, signIn(t, client, "/admin/login?to=%2Fadmin%2F", ada.Email, password), "/admin/")
+
+	direct.Get("/admin/").AssertOK()
+	client.Get("/whoami").AssertSee("laravel: user " + ada.AuthIdentifier())
+	client.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d %s", ada.ID, ada.Email))
+	// A signed-in user who opens the sign-in page goes on to the panel.
+	expectLocation(t, direct.Get("/admin/login"), "/admin")
+}
+
+func TestALaravelLogoutSignsOutOfThePanels(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+	signIn(t, client, "/admin/login", ada.Email, password)
+	client.WithoutRedirects().Get("/admin/").AssertOK()
+
+	client.Get("/app-logout").AssertSee("logged out")
+
+	expectLocation(t, client.WithoutRedirects().Get("/admin/"), "/admin/login?to=%2Fadmin%2F")
+	client.Get("/admin/_test/user").AssertSee("iridium: guest")
+}
+
+func TestTheAppNeedsNoLoginOfItsOwn(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	page := client.Get("/admin/login").AssertOK()
+	// Iridium's layout and styles, and Laravel's CSRF token.
+	page.AssertSee("/static/assets/css/iridium.css").AssertSee(`name="_token"`).AssertSee(`data-login-container`)
+	if got := page.Header.Get("Cache-Control"); !strings.Contains(got, "no-store") {
+		t.Errorf("the sign-in page's Cache-Control is %q, want no-store", got)
+	}
+
+	// Laravel's CSRF check guards the form: a cross-site post without the
+	// form's token is refused.
+	client.WithoutRedirects().WithHeader("Sec-Fetch-Site", "cross-site").
+		Post("/admin/login", url.Values{"email": {"ada@example.com"}, "password": {password}}).
+		AssertForbidden().AssertHeader("X-CSRF-Error", "token-mismatch")
+}
+
+func TestWrongPasswordsGetAnErrorAndAreThrottled(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.SignInLimit(rate.PerMinute(2))))
+	ada := createUser(t, client, "ada@example.com")
+
+	res := signIn(t, client, "/admin/login?to=%2Fadmin%2Fposts", ada.Email, "wrong", "remember", "1")
+	expectLocation(t, res, "/admin/login?to=%2Fadmin%2Fposts")
+	page := client.Get("/admin/login?to=%2Fadmin%2Fposts")
+	page.AssertSee("These credentials do not match our records.").AssertSee(`value="ada@example.com"`)
+	if strings.Contains(page.Body, "wrong") {
+		t.Error("the sign-in page shows the password that was entered")
+	}
+	if !regexp.MustCompile(`name="remember" value="1" checked`).MatchString(page.Body) {
+		t.Error(`"Remember me" isn't ticked again after a failed attempt`)
+	}
+
+	signIn(t, client, "/admin/login", ada.Email, "wrong")
+	signIn(t, client, "/admin/login", ada.Email, password)
+	client.Get("/admin/login").AssertSee("Too many login attempts")
+	client.Get("/whoami").AssertSee("laravel: user ") // no ID: still a guest
+	if strings.Contains(client.Get("/whoami").Body, ada.AuthIdentifier()) {
+		t.Error("a sign-in over the limit signed the user in")
+	}
+}
+
+func TestReturnsOnlyToPagesOfAPanel(t *testing.T) {
+	cases := map[string]string{
+		"%2Fadmin%2Fposts%3Fpage%3D2": "/admin/posts?page=2",
+		"https%3A%2F%2Fevil.example":  "/admin",
+		"%2F%2Fevil.example%2Fadmin":  "/admin",
+		"%2F%5Cevil.example":          "/admin",
+		"%2Felsewhere":                "/admin",
+		"%2Fadmin%2F..%2Felsewhere":   "/admin",
+		"%2Fadministrator":            "/admin",
+		"javascript%3Aalert(1)":       "/admin",
+	}
+	for to, want := range cases {
+		client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+		ada := createUser(t, client, "ada@example.com")
+		res := signIn(t, client, "/admin/login?to="+to, ada.Email, password)
+		if got := location(t, res); got != want {
+			t.Errorf("to=%s: redirected to %q, want %q", to, got, want)
+		}
+	}
+}
+
+func TestAGuestsHtmxRequestComesBackToItsPage(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+	host := client.Get("/whoami").Request.Host
+
+	res := client.WithoutRedirects().
+		WithHeader("HX-Request", "true").
+		WithHeader("HX-Current-Url", "http://"+host+"/admin/posts?page=2").
+		Get("/admin/")
+	login := res.Header.Get("HX-Redirect")
+	if login != "/admin/login?to=%2Fadmin%2Fposts%3Fpage%3D2" {
+		t.Fatalf("HX-Redirect is %q", login)
+	}
+	expectLocation(t, signIn(t, client, login, ada.Email, password), "/admin/posts?page=2")
+}
+
+func TestTheCSRFTokenChangesWithTheUser(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+	direct := client.WithoutRedirects()
+
+	before := direct.Get("/admin/").Header.Get("X-CSRF-Token")
+	if before == "" {
+		t.Fatal("a guest's request got no CSRF token")
+	}
+	signIn(t, client, "/admin/login", ada.Email, password)
+	after := direct.Get("/admin/").AssertOK().Header.Get("X-CSRF-Token")
+	if after == "" || after == before {
+		t.Fatalf("the CSRF token is %q after signing in, %q before", after, before)
+	}
+	// A form the guest loaded can't post as the user.
+	direct.WithHeader("X-CSRF-Token", before).Post("/admin/", url.Values{}).AssertForbidden()
+}
+
+func TestActingAsSignsInToThePanels(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+
+	acting := client.ActingAs(&ada)
+	acting.WithoutRedirects().Get("/admin/").AssertOK()
+	acting.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d", ada.ID))
+}
+
+func TestLoggingOutOfAPanelEndsTheLaravelSession(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+	signIn(t, client, "/admin/login", ada.Email, password)
+	direct := client.WithoutRedirects()
+
+	prefix := "/_iridium/logout/" + ada.AuthIdentifier() + "?"
+	link := location(t, direct.Get("/admin/_test/logout"))
+	if !strings.HasPrefix(link, prefix) || !strings.Contains(link, "signature=") {
+		t.Fatalf("Iridium's logout went to %q, not a signed logout link", link)
+	}
+	// The link is signed: a changed one signs no one out.
+	tampered := "/_iridium/logout/" + strconv.FormatInt(ada.ID+1, 10) + "?" + strings.TrimPrefix(link, prefix)
+	direct.Get(tampered).AssertForbidden()
+	client.Get("/whoami").AssertSee("laravel: user " + ada.AuthIdentifier())
+
+	expectLocation(t, direct.Get(link), "/admin")
+	if body := client.Get("/whoami").Body; strings.Contains(body, ada.AuthIdentifier()) {
+		t.Fatalf("after the panel's logout, Laravel answers %q", body)
+	}
+	expectLocation(t, direct.Get("/admin/"), "/admin/login?to=%2Fadmin%2F")
+}
+
+func TestALogoutLinkForAnotherUserSignsNoOneOut(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+	signIn(t, client, "/admin/login", ada.Email, password)
+	// Outside a request, the link is on APP_URL's host, which its
+	// signature covers.
+	other := client.TemporarySignedRoute("iridium.logout", time.Minute, "user", ada.ID+1, "panel", "/admin")
+
+	expectLocation(t, client.WithoutRedirects().Get(other), "/admin")
+	client.Get("/whoami").AssertSee("laravel: user " + ada.AuthIdentifier())
+}
+
+func TestRememberMeSetsLaravelsCookie(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
+	ada := createUser(t, client, "ada@example.com")
+	signIn(t, client, "/admin/login", ada.Email, password, "remember", "1").AssertCookiePresent("remember_web")
+}
+
+func TestVerifiedEmailTurnsAwayUnverifiedUsers(t *testing.T) {
+	plugin := iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.VerifiedEmail())
+
+	t.Run("without a verification page", func(t *testing.T) {
+		client := serve(t, plugin)
+		bob := createUser(t, client, "bob@example.com", func(u *User) { u.EmailVerifiedAt = nil })
+		signIn(t, client, "/admin/login", bob.Email, password)
+		client.Get("/admin/login").AssertSee("Verify your email address")
+		if strings.Contains(client.Get("/whoami").Body, bob.AuthIdentifier()) {
+			t.Error("an unverified user was signed in to Laravel without a verification page to go to")
+		}
+		// Signed in to the app some other way, they are still a guest.
+		acting := client.ActingAs(&bob)
+		acting.Get("/admin/_test/user").AssertSee("iridium: guest")
+		acting.WithoutRedirects().Get("/admin/login").AssertForbidden().AssertSee("Verify your email address")
+	})
+
+	t.Run("with a verification page", func(t *testing.T) {
+		client := serve(t, plugin, func(route *routing.Router) {
+			route.Get("/verify-email", func(*web.Request) *web.Response { return web.Text("verify") }).Name("verification.notice")
+		})
+		bob := createUser(t, client, "bob@example.com", func(u *User) { u.EmailVerifiedAt = nil })
+		expectLocation(t, signIn(t, client, "/admin/login", bob.Email, password), "/verify-email")
+		client.Get("/whoami").AssertSee("laravel: user " + bob.AuthIdentifier())
+		client.Get("/admin/_test/user").AssertSee("iridium: guest")
+	})
+
+	t.Run("verified users sign in", func(t *testing.T) {
+		client := serve(t, plugin)
+		ada := createUser(t, client, "ada@example.com")
+		expectLocation(t, signIn(t, client, "/admin/login", ada.Email, password), "/admin")
+		client.WithoutRedirects().Get("/admin/").AssertOK()
+	})
+}
+
+func TestOnlyAdmitsTheUsersTheAbilityAllows(t *testing.T) {
+	admins := func(_ context.Context, u *User) error { return auth.Allow(u.Admin) }
+	plugin := iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.Only(admins))
+	client := serve(t, plugin)
+	ada := createUser(t, client, "ada@example.com", func(u *User) { u.Admin = true })
+	bob := createUser(t, client, "bob@example.com")
+
+	// Bob's right password fails as a wrong one would.
+	signIn(t, client, "/admin/login", bob.Email, password)
+	client.Get("/admin/login").AssertSee("These credentials do not match our records.")
+
+	// Signed in to the app, Bob is refused with the form to switch accounts.
+	acting := client.ActingAs(&bob)
+	acting.Get("/admin/_test/user").AssertSee("iridium: guest")
+	acting.WithoutRedirects().Get("/admin/login").AssertForbidden().AssertSee("can't use this panel").AssertSee(`name="_token"`)
+
+	expectLocation(t, signIn(t, client.NewBrowser(), "/admin/login", ada.Email, password), "/admin")
+}
+
+func TestUseAppLoginSendsGuestsToTheAppsLogin(t *testing.T) {
+	plugin := iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.UseAppLogin())
+	client := serve(t, plugin, func(route *routing.Router) {
+		route.Get("/login", func(*web.Request) *web.Response { return web.Text("the app's login") }).Name("login")
+		route.Get("/test-login", func(r *web.Request) *web.Response {
+			u, err := model.Query[User]().WhereEq("email", r.URL.Query().Get("email")).First(r)
+			if err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.Login(r, &u, false); err != nil {
+				return web.Fail(err)
+			}
+			return auth.RedirectIntended("/")
+		})
+	})
+	ada := createUser(t, client, "ada@example.com")
+	direct := client.WithoutRedirects()
+
+	bounce := location(t, direct.Get("/admin/?page=2"))
+	if bounce != "/_iridium/login?to=%2Fadmin%2F%3Fpage%3D2" {
+		t.Fatalf("a guest went to %q", bounce)
+	}
+	expectLocation(t, direct.Get(bounce), "/login")
+	// The app's login handler ends with auth.RedirectIntended.
+	expectLocation(t, direct.Get("/test-login?email="+url.QueryEscape(ada.Email)), bounce)
+	expectLocation(t, direct.Get(bounce), "/admin/?page=2")
+	direct.Get("/admin/").AssertOK()
+	// The plugin's own sign-in page isn't served.
+	if res := direct.Get("/admin/login"); strings.Contains(res.Body, `name="_token"`) {
+		t.Error("UseAppLogin still serves the plugin's sign-in page")
+	}
+}
+
+func TestNameAsLoginServesTheAppsGuestsToo(t *testing.T) {
+	plugin := iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.NameAsLogin())
+	client := serve(t, plugin, func(route *routing.Router) {
+		route.Get("/dashboard", func(*web.Request) *web.Response { return web.Text("the app's dashboard") }).
+			Middleware(auth.Authenticate{})
+	})
+	ada := createUser(t, client, "ada@example.com")
+
+	expectLocation(t, client.WithoutRedirects().Get("/dashboard"), "/admin/login")
+	expectLocation(t, signIn(t, client, "/admin/login", ada.Email, password), "/dashboard")
+	client.Get("/dashboard").AssertSee("the app's dashboard")
+}
+
+// unverifiable is a user type without email verification.
+type unverifiable struct{ ID int64 }
+
+func (u unverifiable) AuthIdentifier() string    { return strconv.FormatInt(u.ID, 10) }
+func (u unverifiable) AuthPassword() string      { return "" }
+func (u unverifiable) AuthRememberToken() string { return "" }
+
+func TestMisconfigurationsStopTheApp(t *testing.T) {
+	type Other struct{ User }
+	cases := map[string]*iridiumlaravel.Plugin{
+		"VerifiedEmail without auth.MustVerifyEmail": iridiumlaravel.New(adminApp).SignInWithLaravel[unverifiable](
+			iridiumlaravel.VerifiedEmail()),
+		"Only for another user type": iridiumlaravel.New(adminApp).SignInWithLaravel[User](
+			iridiumlaravel.Only(func(context.Context, *Other) error { return nil })),
+		"the Bare group": iridiumlaravel.New(adminApp).SignInWithLaravel[User]().InGroup(iridiumlaravel.Bare),
+		"NameAsLogin with UseAppLogin": iridiumlaravel.New(adminApp).SignInWithLaravel[User](
+			iridiumlaravel.NameAsLogin(), iridiumlaravel.UseAppLogin()),
+	}
+	for name, plugin := range cases {
+		// Register checks the sign-in before it reads the registrar.
+		if err := plugin.Register(&laravel.Registrar{}); err == nil {
+			t.Errorf("%s: Register returned no error", name)
+		} else {
+			t.Logf("%s: %v", name, err)
+		}
+	}
+}
