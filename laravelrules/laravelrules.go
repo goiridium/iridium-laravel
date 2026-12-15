@@ -98,7 +98,12 @@ type Form[M, F any] struct {
 //  1. the submitted values are read into a new M by their Go paths
 //     ("Title", "Items[1].Name"), each decoded by the Iridium field there
 //     (ctxrules.Value), and copied into a new F, field by field of the same
-//     Go name (nested structs and slices too), then through Map;
+//     Go name (nested structs and slices too), then through Map. A field of
+//     M the form doesn't have (the record's ID, say) isn't read from the
+//     form: it holds the value of the record the form edits, or zero on a
+//     create form. Iridium can't yet tell such a field from one inside a
+//     presentational layout (a section, a grid), so a field For checks must
+//     not sit inside one (see fieldSource);
 //  2. Prepare sets what the rules need besides the values;
 //  3. Laravel's Validator runs F's Rules method, with every field present as
 //     the submitted values have it;
@@ -145,7 +150,11 @@ func (v *Form[M, F]) Rule() *rules.Rule {
 			return nil
 		}
 		messages, err := v.messages(&field.FormSubmit, func() (*M, error) {
-			return readModel[M](field.FormValues(), fieldReader(field))
+			record, err := field.Record()
+			if err != nil {
+				return nil, fmt.Errorf("laravelrules: loading the record the form edits: %w", err)
+			}
+			return readModel(field.FormValues(), record, fieldSource(field))
 		})
 		if errors.Is(err, requestmemo.ErrRunning) {
 			// Filling the form struct reads this field, which runs its
@@ -320,54 +329,202 @@ func cmpOr(s, fallback string) string {
 }
 
 // reader reads the value of the Iridium field at a Go path ("Items[1].Name")
-// as a value of typ.
+// as a value of typ. It returns an error wrapping errNoField when the form
+// has no field there.
 type reader func(path string, typ reflect.Type) (any, error)
 
+// source is where readModel reads the submitted values: read decodes one,
+// and present reports whether the form has a field at a Go path (for an
+// empty value, which isn't read), with an error only when it can't tell.
+type source struct {
+	read    reader
+	present func(path string) (bool, error)
+}
+
+// errNoField is a reader's error for a Go path the form has no field at.
+var errNoField = errors.New("the form has no field there")
+
 // readModel is a new M holding values, the submitted values by Go path, each
-// read by read.
-func readModel[M any](values url.Values, read reader) (*M, error) {
+// read by src, over a copy of record, the record the form edits (nil on a
+// create form): a field the form lacks keeps the record's value, or stays
+// zero without one.
+func readModel[M any](values url.Values, record *M, src source) (*M, error) {
 	m := new(M)
-	if err := readValues(reflect.ValueOf(m).Elem(), values, read); err != nil {
+	if record != nil {
+		reflect.ValueOf(m).Elem().Set(cloneValue(reflect.ValueOf(record).Elem(), map[visit]reflect.Value{}))
+	}
+	if err := readValues(reflect.ValueOf(m).Elem(), values, src); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
 // readValues sets the fields of m that values name by their Go paths
-// ("Title", "Items[1].Name"), each read by read as its field's type, so
-// Iridium's field decodes it (a time in the field's zone). An empty value is
-// left out, as are a path m lacks, a field whose type Iridium can't decode
-// (see readableType), and a value the field refuses: its own rules show
-// that. Any other failure to read is an error.
-func readValues(m reflect.Value, values url.Values, read reader) error {
+// ("Title", "Items[1].Name"), each read by src as its field's type, so
+// Iridium's field decodes it (a time in the field's zone).
+//
+// Iridium's values hold more than the form's fields (the record's ID, say),
+// so a path the form has no field at is left out: m keeps what it holds
+// there, the record's value on an edit form. A field the form has replaces
+// what m holds, from the field's top (the whole slice of a repeater's row,
+// so a removed row goes): an empty value leaves it zero, as does a value the
+// field refuses (its own rules show that). Also left out are a path m lacks
+// and a field whose type Iridium can't decode (see readableType). Any other
+// failure to read is an error.
+func readValues(m reflect.Value, values url.Values, src source) error {
+	replaced := map[string]bool{}
+	replace := func(path string) {
+		top := fieldTop(path)
+		if replaced[top] {
+			return
+		}
+		replaced[top] = true
+		if target, ok := walk(m, top); ok {
+			target.Set(reflect.Zero(target.Type()))
+		}
+	}
 	for _, path := range slices.Sorted(maps.Keys(values)) {
+		fieldType, ok := pathType(m.Type(), path)
+		if !ok {
+			continue
+		}
+		typ, ok := readableType(fieldType)
+		if !ok {
+			continue
+		}
 		if empty(values[path]) {
+			present, err := src.present(path)
+			if err != nil {
+				return fmt.Errorf("laravelrules: reading %s: %w", path, err)
+			}
+			if present {
+				replace(path)
+			}
 			continue
 		}
-		target, ok := walk(m, path)
-		if !ok {
+		value, err := src.read(path, typ)
+		if errors.Is(err, errNoField) {
 			continue
 		}
-		typ, ok := readableType(target.Type())
-		if !ok {
-			continue
-		}
-		value, err := read(path, typ)
 		if err != nil {
 			if _, refused := errors.AsType[*form.FieldValidationError](err); refused {
+				replace(path)
 				continue
 			}
 			return fmt.Errorf("laravelrules: reading %s: %w", path, err)
 		}
-		converted, err := convert(reflect.ValueOf(value), target.Type())
+		converted, err := convert(reflect.ValueOf(value), fieldType)
 		if err != nil {
 			return fmt.Errorf("laravelrules: reading %s: %w", path, err)
 		}
-		if converted.IsValid() {
+		replace(path)
+		target, ok := walk(m, path)
+		if ok && converted.IsValid() {
 			target.Set(converted)
 		}
 	}
 	return nil
+}
+
+// fieldTop is the part of a Go path a field of the form replaces: up to the
+// first slice ("Items" of "Items[1].Name"), or all of it.
+func fieldTop(path string) string {
+	if i := strings.IndexByte(path, '['); i >= 0 {
+		return path[:i]
+	}
+	return path
+}
+
+// pathType is the type of the field at a Go path inside struct type t, as
+// walk would reach it.
+func pathType(t reflect.Type, path string) (reflect.Type, bool) {
+	for _, segment := range strings.Split(path, ".") {
+		name, indexes, ok := splitSegment(segment)
+		if !ok {
+			return nil, false
+		}
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct {
+			return nil, false
+		}
+		field, found := t.FieldByName(name)
+		if !found || !field.IsExported() {
+			return nil, false
+		}
+		t = field.Type
+		for range indexes {
+			for t.Kind() == reflect.Pointer {
+				t = t.Elem()
+			}
+			if t.Kind() != reflect.Slice {
+				return nil, false
+			}
+			t = t.Elem()
+		}
+	}
+	return t, true
+}
+
+// visit is a pointer cloneValue has copied: its type and address.
+type visit struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
+// cloneValue is a deep copy of v, so filling it leaves the record it copies
+// alone: its pointers, slices and maps are new, through exported fields (an
+// unexported one is copied as it is). A pointer seen before is copied once.
+func cloneValue(v reflect.Value, seen map[visit]reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		key := visit{v.Type(), v.Pointer()}
+		if out, ok := seen[key]; ok {
+			return out
+		}
+		out := reflect.New(v.Type().Elem())
+		seen[key] = out
+		out.Elem().Set(cloneValue(v.Elem(), seen))
+		return out
+	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := range v.Len() {
+			out.Index(i).Set(cloneValue(v.Index(i), seen))
+		}
+		return out
+	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for iter := v.MapRange(); iter.Next(); {
+			out.SetMapIndex(iter.Key(), cloneValue(iter.Value(), seen))
+		}
+		return out
+	case reflect.Array:
+		out := reflect.New(v.Type()).Elem()
+		for i := range v.Len() {
+			out.Index(i).Set(cloneValue(v.Index(i), seen))
+		}
+		return out
+	case reflect.Struct:
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		for i := range v.NumField() {
+			if v.Type().Field(i).IsExported() {
+				out.Field(i).Set(cloneValue(v.Field(i), seen))
+			}
+		}
+		return out
+	}
+	return v
 }
 
 // empty reports whether a submitted value is empty: no text, or one empty
@@ -380,23 +537,70 @@ func empty(value []string) bool {
 // relative to the field asking, and a ".." at the root stays there.
 var rootward = strings.Repeat("../", 32)
 
-// fieldReader reads values through ctx, the context of the field whose rule
+// fieldSource reads values through ctx, the context of the field whose rule
 // runs, with Iridium's own decoding (ctxrules.Value). Iridium finds a field
 // by its path in the form's tree, from the field asking, so a Go path
-// becomes a path from the root ("Items[1].Name" is "Items/[1]/Name"). The
-// tree has a node for each layout, and a presentational layout (a section,
-// a grid) adds no Go path, so a field inside one can't be reached this
-// way: Iridium reports a path it can't find (it panics in development),
-// which fails the check.
-func fieldReader(ctx ctxrules.ICtxRule) reader {
-	return func(path string, typ reflect.Type) (value any, err error) {
-		defer func() {
-			if v := recover(); v != nil {
-				value, err = nil, fmt.Errorf("Iridium found no field at %q: a field For reads can't be inside a presentational layout (%v)", path, v)
+// becomes a path from the root ("Items[1].Name" is "Items/[1]/Name").
+//
+// Iridium's values hold paths the form has no field at (the record's ID,
+// say), and Iridium can't list the form's fields, so a path it reports no
+// field at counts as one the form lacks (errNoField): its "no field found"
+// assertion, which panics in development and is logged in production, or
+// the error it returns then, as for a repeater row that's gone. Any other
+// error, or panic, fails the check.
+//
+// The tree has a node for each layout, and a presentational layout (a
+// section, a grid) adds no Go path, so a field inside one can't be reached
+// this way either: Iridium reports no field there, and the field counts as
+// one the form lacks, holding the record's value (or zero). Until Iridium
+// finds a field by its Go path, a field For checks must not sit inside a
+// presentational layout.
+func fieldSource(ctx ctxrules.ICtxRule) source {
+	return source{
+		read: func(path string, typ reflect.Type) (value any, err error) {
+			defer recoverNoField(path, &err)
+			value, err = ctxrules.Value(ctx, rootward+treePath(path), typ)
+			if err != nil && reportsNoField(err.Error()) {
+				return nil, fmt.Errorf("%w: %v", errNoField, err)
 			}
-		}()
-		return ctxrules.Value(ctx, rootward+treePath(path), typ)
+			return value, err
+		},
+		present: func(path string) (bool, error) {
+			err := func() (err error) {
+				defer recoverNoField(path, &err)
+				_, err = ctx.GetRawArr(rootward + treePath(path))
+				return err
+			}()
+			if errors.Is(err, errNoField) || err != nil && reportsNoField(err.Error()) {
+				return false, nil
+			}
+			return err == nil, err
+		},
 	}
+}
+
+// recoverNoField turns Iridium's development panic for a path with no field
+// into errNoField in *err, and any other panic into an error.
+func recoverNoField(path string, err *error) {
+	v := recover()
+	if v == nil {
+		return
+	}
+	if reportsNoField(fmt.Sprint(v)) {
+		*err = fmt.Errorf("%w (%v)", errNoField, v)
+		return
+	}
+	*err = fmt.Errorf("Iridium failed reading %q: %v", path, v)
+}
+
+// reportsNoField reports whether Iridium's message says the form has no
+// field at a path: its assertion ("Get: no field found at path"), the error
+// a production build returns after it ("could not find field: ID"), or a
+// repeater row that doesn't exist. Iridium has no error value for these.
+func reportsNoField(message string) bool {
+	return strings.Contains(message, "no field found at path") ||
+		strings.Contains(message, "could not find field: ") ||
+		strings.Contains(message, "the repeater row does not exist")
 }
 
 // treePath is a Go path as a path in Iridium's form tree: "Items[1].Name" is

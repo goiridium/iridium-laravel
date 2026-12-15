@@ -3,6 +3,7 @@ package laravelrules
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -208,6 +209,91 @@ func fakeReader(values url.Values, reads map[string]reflect.Type) reader {
 	}
 }
 
+// fakeSource reads with fakeReader, on a form with a field at every path.
+func fakeSource(values url.Values, reads map[string]reflect.Type) source {
+	return source{read: fakeReader(values, reads), present: everywhere}
+}
+
+func everywhere(string) (bool, error) { return true, nil }
+
+// A path the form has no field at keeps the record's value (zero on a
+// create form); a field the form has replaces it, from its top: an empty or
+// refused value is zero, and a repeater's rows are the submitted ones. The
+// record is left as it was, and an error other than errNoField fails.
+func TestReadValuesKeepsTheRecordWhereTheFormHasNoField(t *testing.T) {
+	note := "kept"
+	record := &order{Title: "old", Count: 9, Note: &note, Items: []orderItem{{"a"}, {"b"}, {"c"}}, Secret: "s"}
+	values := url.Values{
+		"Title":         {""},
+		"Count":         {"refused"},
+		"Note":          {"stale"},
+		"Secret":        {"from the state"},
+		"Items[0].Name": {"x"},
+	}
+	onForm := map[string]bool{"Title": true, "Count": true, "Items[0].Name": true}
+	read := fakeReader(values, map[string]reflect.Type{})
+	src := source{
+		read: func(path string, typ reflect.Type) (any, error) {
+			if !onForm[path] {
+				return nil, fmt.Errorf("%w: %s", errNoField, path)
+			}
+			return read(path, typ)
+		},
+		present: func(path string) (bool, error) { return onForm[path], nil },
+	}
+	m, err := readModel(values, record, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "" || m.Count != 0 || m.Note == nil || *m.Note != "kept" || m.Secret != "s" ||
+		!reflect.DeepEqual(m.Items, []orderItem{{"x"}}) {
+		t.Errorf("read %+v", m)
+	}
+	if m.Note == record.Note || record.Title != "old" || !reflect.DeepEqual(record.Items, []orderItem{{"a"}, {"b"}, {"c"}}) {
+		t.Errorf("the record changed: %+v", record)
+	}
+
+	if m, err := readModel[order](values, nil, src); err != nil || m.Note != nil || m.Secret != "" {
+		t.Errorf("on a create form: %+v, %v", m, err)
+	}
+
+	broken := errors.New("broken")
+	src.present = func(string) (bool, error) { return false, broken }
+	if _, err := readModel(values, record, src); !errors.Is(err, broken) {
+		t.Errorf("a failing presence check: %v", err)
+	}
+}
+
+// Iridium's reports of a path with no field are told from other failures.
+func TestReportsNoField(t *testing.T) {
+	for message, want := range map[string]bool{
+		`[ASSERT FAILED] Get: no field found at path "../ID" on form. Check the path string.`: true,
+		"could not find field: ID":                 true,
+		"the repeater row does not exist: [3]":     true,
+		"form model is unavailable":                false,
+		"Get: 8 fields are already being resolved": false,
+	} {
+		if got := reportsNoField(message); got != want {
+			t.Errorf("reportsNoField(%q) = %v", message, got)
+		}
+	}
+	var err error
+	func() {
+		defer recoverNoField("ID", &err)
+		panic(`[ASSERT FAILED] Get: no field found at path "ID"`)
+	}()
+	if !errors.Is(err, errNoField) {
+		t.Errorf("the development panic: %v", err)
+	}
+	func() {
+		defer recoverNoField("ID", &err)
+		panic("something else")
+	}()
+	if err == nil || errors.Is(err, errNoField) {
+		t.Errorf("another panic: %v", err)
+	}
+}
+
 // The submitted values are read into the model by their Go paths, each as
 // the type Iridium's field decodes; a value the field refuses, an empty one
 // and a path the model lacks are left out.
@@ -225,7 +311,7 @@ func TestReadValuesFillsTheModelByPath(t *testing.T) {
 		"Items[99999999].Name": {"far"},
 	}
 	reads := map[string]reflect.Type{}
-	m, err := readModel[order](values, fakeReader(values, reads))
+	m, err := readModel[order](values, nil, fakeSource(values, reads))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,12 +329,12 @@ func TestReadValuesFillsTheModelByPath(t *testing.T) {
 	}
 
 	refused := url.Values{"Title": {"t"}, "Count": {"refused"}}
-	if m, err := readModel[order](refused, fakeReader(refused, map[string]reflect.Type{})); err != nil || m.Count != 0 {
+	if m, err := readModel[order](refused, nil, fakeSource(refused, map[string]reflect.Type{})); err != nil || m.Count != 0 {
 		t.Errorf("a value the field refuses: %+v, %v", m, err)
 	}
 	missing := url.Values{"Title": {"t"}}
 	failing := func(string, reflect.Type) (any, error) { return nil, errors.New("no field there") }
-	if _, err := readModel[order](missing, failing); err == nil || !strings.Contains(err.Error(), "reading Title") {
+	if _, err := readModel[order](missing, nil, source{read: failing, present: everywhere}); err == nil || !strings.Contains(err.Error(), "reading Title") {
 		t.Errorf("a field Iridium can't read: %v", err)
 	}
 }
@@ -264,7 +350,7 @@ func TestReadValuesConvertsWhatIridiumDecodes(t *testing.T) {
 		"Code":     {"ab"},
 	}
 	reads := map[string]reflect.Type{}
-	m, err := readModel[reading](values, fakeReader(values, reads))
+	m, err := readModel[reading](values, nil, fakeSource(values, reads))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +362,7 @@ func TestReadValuesConvertsWhatIridiumDecodes(t *testing.T) {
 		t.Errorf("read as %v", reads)
 	}
 	bad := url.Values{"Code": {"bad"}}
-	if _, err := readModel[reading](bad, fakeReader(bad, map[string]reflect.Type{})); err == nil {
+	if _, err := readModel[reading](bad, nil, fakeSource(bad, map[string]reflect.Type{})); err == nil {
 		t.Error("text UnmarshalText refuses was accepted")
 	}
 }
