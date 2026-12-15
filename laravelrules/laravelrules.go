@@ -101,9 +101,8 @@ type Form[M, F any] struct {
 //     Go name (nested structs and slices too), then through Map. A field of
 //     M the form doesn't have (the record's ID, say) isn't read from the
 //     form: it holds the value of the record the form edits, or zero on a
-//     create form. Iridium can't yet tell such a field from one inside a
-//     presentational layout (a section, a grid), so a field For checks must
-//     not sit inside one (see fieldSource);
+//     create form. A field is found by its Go path whatever layouts it sits
+//     in (a section, a grid);
 //  2. Prepare sets what the rules need besides the values;
 //  3. Laravel's Validator runs F's Rules method, with every field present as
 //     the submitted values have it;
@@ -533,90 +532,37 @@ func empty(value []string) bool {
 	return len(value) == 0 || len(value) == 1 && value[0] == ""
 }
 
-// rootward climbs from any field to the form's root: Iridium reads a path
-// relative to the field asking, and a ".." at the root stays there.
-var rootward = strings.Repeat("../", 32)
-
 // fieldSource reads values through ctx, the context of the field whose rule
-// runs, with Iridium's own decoding (ctxrules.Value). Iridium finds a field
-// by its path in the form's tree, from the field asking, so a Go path
-// becomes a path from the root ("Items[1].Name" is "Items/[1]/Name").
-//
-// Iridium's values hold paths the form has no field at (the record's ID,
-// say), and Iridium can't list the form's fields, so a path it reports no
-// field at counts as one the form lacks (errNoField): its "no field found"
-// assertion, which panics in development and is logged in production, or
-// the error it returns then, as for a repeater row that's gone. Any other
-// error, or panic, fails the check.
-//
-// The tree has a node for each layout, and a presentational layout (a
-// section, a grid) adds no Go path, so a field inside one can't be reached
-// this way either: Iridium reports no field there, and the field counts as
-// one the form lacks, holding the record's value (or zero). Until Iridium
-// finds a field by its Go path, a field For checks must not sit inside a
-// presentational layout.
+// runs, with Iridium's own decoding (ctxrules.Value). Iridium finds the
+// field at a Go path ("Items[1].Name") with ctxrules.PathOf, whatever
+// layouts (a section, a grid) it sits in. A Go path the form has no field
+// at (the record's ID, say, or a row that's gone) is ctxrules.ErrNoField,
+// which counts as one the form lacks (errNoField). Any other error fails
+// the check.
 func fieldSource(ctx ctxrules.ICtxRule) source {
+	pathOf := func(goPath string) (string, error) {
+		path, err := ctxrules.PathOf(ctx, goPath)
+		if errors.Is(err, ctxrules.ErrNoField) {
+			return "", fmt.Errorf("%w: %v", errNoField, err)
+		}
+		return path, err
+	}
 	return source{
-		read: func(path string, typ reflect.Type) (value any, err error) {
-			defer recoverNoField(path, &err)
-			value, err = ctxrules.Value(ctx, rootward+treePath(path), typ)
-			if err != nil && reportsNoField(err.Error()) {
-				return nil, fmt.Errorf("%w: %v", errNoField, err)
+		read: func(goPath string, typ reflect.Type) (any, error) {
+			path, err := pathOf(goPath)
+			if err != nil {
+				return nil, err
 			}
-			return value, err
+			return ctxrules.Value(ctx, path, typ)
 		},
-		present: func(path string) (bool, error) {
-			err := func() (err error) {
-				defer recoverNoField(path, &err)
-				_, err = ctx.GetRawArr(rootward + treePath(path))
-				return err
-			}()
-			if errors.Is(err, errNoField) || err != nil && reportsNoField(err.Error()) {
+		present: func(goPath string) (bool, error) {
+			_, err := pathOf(goPath)
+			if errors.Is(err, errNoField) {
 				return false, nil
 			}
 			return err == nil, err
 		},
 	}
-}
-
-// recoverNoField turns Iridium's development panic for a path with no field
-// into errNoField in *err, and any other panic into an error.
-func recoverNoField(path string, err *error) {
-	v := recover()
-	if v == nil {
-		return
-	}
-	if reportsNoField(fmt.Sprint(v)) {
-		*err = fmt.Errorf("%w (%v)", errNoField, v)
-		return
-	}
-	*err = fmt.Errorf("Iridium failed reading %q: %v", path, v)
-}
-
-// reportsNoField reports whether Iridium's message says the form has no
-// field at a path: its assertion ("Get: no field found at path"), the error
-// a production build returns after it ("could not find field: ID"), or a
-// repeater row that doesn't exist. Iridium has no error value for these.
-func reportsNoField(message string) bool {
-	return strings.Contains(message, "no field found at path") ||
-		strings.Contains(message, "could not find field: ") ||
-		strings.Contains(message, "the repeater row does not exist")
-}
-
-// treePath is a Go path as a path in Iridium's form tree: "Items[1].Name" is
-// "Items/[1]/Name".
-func treePath(goPath string) string {
-	var segments []string
-	for _, segment := range strings.Split(goPath, ".") {
-		name, rows, _ := strings.Cut(segment, "[")
-		segments = append(segments, name)
-		if rows != "" {
-			for _, row := range strings.Split(strings.TrimSuffix(rows, "]"), "][") {
-				segments = append(segments, "["+row+"]")
-			}
-		}
-	}
-	return strings.Join(segments, "/")
 }
 
 var timeType = reflect.TypeFor[time.Time]()

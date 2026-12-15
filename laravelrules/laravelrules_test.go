@@ -264,36 +264,6 @@ func TestReadValuesKeepsTheRecordWhereTheFormHasNoField(t *testing.T) {
 	}
 }
 
-// Iridium's reports of a path with no field are told from other failures.
-func TestReportsNoField(t *testing.T) {
-	for message, want := range map[string]bool{
-		`[ASSERT FAILED] Get: no field found at path "../ID" on form. Check the path string.`: true,
-		"could not find field: ID":                 true,
-		"the repeater row does not exist: [3]":     true,
-		"form model is unavailable":                false,
-		"Get: 8 fields are already being resolved": false,
-	} {
-		if got := reportsNoField(message); got != want {
-			t.Errorf("reportsNoField(%q) = %v", message, got)
-		}
-	}
-	var err error
-	func() {
-		defer recoverNoField("ID", &err)
-		panic(`[ASSERT FAILED] Get: no field found at path "ID"`)
-	}()
-	if !errors.Is(err, errNoField) {
-		t.Errorf("the development panic: %v", err)
-	}
-	func() {
-		defer recoverNoField("ID", &err)
-		panic("something else")
-	}()
-	if err == nil || errors.Is(err, errNoField) {
-		t.Errorf("another panic: %v", err)
-	}
-}
-
 // The submitted values are read into the model by their Go paths, each as
 // the type Iridium's field decodes; a value the field refuses, an empty one
 // and a path the model lacks are left out.
@@ -377,19 +347,6 @@ func TestReadableTypeRefusesWhatIridiumCantDecode(t *testing.T) {
 	} {
 		if as, ok := readableType(typ); ok {
 			t.Errorf("readableType(%s) = %s", typ, as)
-		}
-	}
-}
-
-// A Go path is a path in Iridium's form tree.
-func TestTreePath(t *testing.T) {
-	for goPath, want := range map[string]string{
-		"Title":            "Title",
-		"Items[1].Name":    "Items/[1]/Name",
-		"Grid[0][2].Cells": "Grid/[0]/[2]/Cells",
-	} {
-		if got := treePath(goPath); got != want {
-			t.Errorf("treePath(%q) = %q, want %q", goPath, got, want)
 		}
 	}
 }

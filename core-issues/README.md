@@ -1,8 +1,9 @@
 # Iridium core issues
 
 The hooks the plugin needs from [goiridium/iridium](https://github.com/goiridium/iridium). They began as these drafts,
-none filed; [goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89) holds them now, reworked into
-Iridium's own design, and [goiridium/iridium#90](https://github.com/goiridium/iridium/pull/90) builds on it. Each is
+none filed; [goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89) added them, reworked into
+Iridium's own design, and [goiridium/iridium#90](https://github.com/goiridium/iridium/pull/90) built on it. Both
+are in Iridium `v0.4.0-alpha.1`; `ctxrules.PathOf` (C16, no draft) followed in `v0.4.0-alpha.2`. Each is
 framework-neutral: core never imports Laravel. The drafts stay as the record of what the plugin asked for and why;
 where #89 differs, the table says how.
 

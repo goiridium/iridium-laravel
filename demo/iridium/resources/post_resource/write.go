@@ -5,6 +5,7 @@ import (
 
 	"github.com/goiridium/iridium/core/context/ctxform"
 	"github.com/goiridium/iridium/core/field/fields"
+	"github.com/goiridium/iridium/core/field/layout"
 	"github.com/goiridium/iridium/core/field/layout/repeater"
 	"github.com/goiridium/iridium/core/form"
 	"github.com/goiridium/iridium/core/page/pages"
@@ -44,8 +45,12 @@ func Write() *pages.PanelFormPage[Drafts] {
 		}).
 		Schema(
 			repeater.NewRepeater[Drafts]("Posts").Schema(
-				fields.NewInput[Drafts]("Title").Required().MaxLength(255).Rules(storePosts.Rule()),
-				fields.NewTextArea[Drafts]("Body").Required().Rules(storePosts.Rule()),
+				// The grid adds nothing to the fields' Go paths: the rules
+				// still find Posts[i].Title.
+				layout.NewGrid[Drafts]("Draft").Schema(
+					fields.NewInput[Drafts]("Title").Required().MaxLength(255).Rules(storePosts.Rule()),
+					fields.NewTextArea[Drafts]("Body").Required().Rules(storePosts.Rule()),
+				),
 			),
 		).
 		BeforeAction(storePosts.Rest).

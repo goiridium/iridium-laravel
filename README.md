@@ -3,9 +3,8 @@
 Serves [Iridium](https://goiridium.dev) admin panels inside a [Laravel for Go](https://github.com/laravel/go-framework)
 app, as a Laravel package. Iridium core does not import Laravel; this module imports both.
 
-Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, unreleased, 2026-12-10, against
-`go.laravel.com v0.3.0` and Iridium `v0.3.0-alpha.5` with the core changes in
-[Iridium core changes](#iridium-core-changes), which are on a local Iridium branch until they are released.
+Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.3.0` and
+Iridium `v0.4.0-alpha.2`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
 
 ## Install
 
@@ -285,10 +284,10 @@ databases of their own there. `internal/scaffold`'s tests build an application t
 
 ## Iridium core changes
 
-The plugin needs Iridium's [goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89) (guards, per-app
-state, `auth.Response`, context-taking stores and drivers) and
-[goiridium/iridium#90](https://github.com/goiridium/iridium/pull/90) (callbacks that return errors). `go.work`
-uses a local checkout of them until they are released; [`core-issues/`](core-issues/) has the hooks they hold.
+The plugin needs Iridium `v0.4.0-alpha.2` or newer: its guards, per-app state, `auth.Response`, context-taking stores and
+drivers ([goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89)), callbacks that return errors
+([goiridium/iridium#90](https://github.com/goiridium/iridium/pull/90)), and `ctxrules.PathOf`, which finds a field
+by its Go path. [`core-issues/`](core-issues/) has the hooks the plugin asked for.
 
 | # | Change | For |
 |---|---|---|
@@ -301,6 +300,7 @@ uses a local checkout of them until they are released; [`core-issues/`](core-iss
 | C10 | The app's broker: `Relay`, `Deliver`, `Resync`, `Close` | `RelayDatabase` |
 | C11 | `config.ErrorReporter`; SSE logs through Iridium's logger | Laravel's error reporting |
 | C15 | The inbox's store takes the caller's context (`Persist(ctx, ...)`) | `Notifications` |
+| C16 | `ctxrules.PathOf` finds a field by its Go path, through layouts; `ctxrules.ErrNoField` | `laravelrules` |
 
 C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks through field rules instead.
 
@@ -312,10 +312,6 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
   10); until then, a reverse proxy with a body timeout covers it.
 - **Many-to-many relationships aren't saved** by `laraveldriver` yet: what an Iridium form holds for one is an open
   question (plan, Q19).
-- **`laravelrules.For` can't read a field inside a presentational layout** (a section, a grid, tabs). Iridium's
-  `ctxrules.Value` finds a field by its path in the form's tree, which names those layouts, and a Go path doesn't:
-  such a field fails the check (in development, Iridium panics on the path). Keep the fields `For` reads at the top
-  level or in repeaters until Iridium reads a field by its data path.
 - **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).
 - **The relay is the database only.** A Redis relay can follow when an app needs lower latency; toasts and
   notifications sit in the relay table for a minute.
