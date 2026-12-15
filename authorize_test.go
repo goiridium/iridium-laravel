@@ -34,14 +34,10 @@ func (m member) AuthRememberToken() string { return "" }
 // staffer is a Laravel user type whose pointer is Iridium's user too.
 type staffer struct{ ID int64 }
 
-func (s staffer) AuthIdentifier() string                      { return strconv.FormatInt(s.ID, 10) }
-func (s staffer) AuthPassword() string                        { return "" }
-func (s staffer) AuthRememberToken() string                   { return "" }
-func (s *staffer) GetID() uint                                { return uint(s.ID) }
-func (s *staffer) GetIdentifier() string                      { return "staffer" }
-func (s *staffer) GetPasswordHash() string                    { return "" }
-func (s *staffer) GetByID(uint) (user.IUser, error)           { return s, nil }
-func (s *staffer) GetByIdentifier(string) (user.IUser, error) { return s, nil }
+func (s staffer) AuthIdentifier() string    { return strconv.FormatInt(s.ID, 10) }
+func (s staffer) AuthPassword() string      { return "" }
+func (s staffer) AuthRememberToken() string { return "" }
+func (s *staffer) GetID() string            { return strconv.FormatInt(s.ID, 10) }
 
 // article is a record a policy decides about.
 type article struct {
@@ -98,19 +94,19 @@ func TestAllowsAsksTheAbilityAboutThePanelsUser(t *testing.T) {
 	ada, bob := &member{ID: 1}, &member{ID: 2}
 	own := &article{ID: 7, AuthorID: 1}
 
-	if !Allows(page(&User[member]{Model: ada}), editArticle(own)) {
+	if !Allows(page(&User[member]{Model: ada}), editArticle(own)).Allowed {
 		t.Error("the author was refused")
 	}
-	if Allows(page(&User[member]{Model: bob}), editArticle(own)) {
+	if Allows(page(&User[member]{Model: bob}), editArticle(own)).Allowed {
 		t.Error("another user was allowed")
 	}
-	if !Allows(page(&User[member]{Model: &member{ID: 3, Admin: true}}), editArticle(own)) {
+	if !Allows(page(&User[member]{Model: &member{ID: 3, Admin: true}}), editArticle(own)).Allowed {
 		t.Error("an admin was refused")
 	}
 	// A user type whose pointer is Iridium's user reaches the ability as itself.
 	var got *staffer
 	staff := &staffer{ID: 4}
-	if !Allows(page(staff), auth.Ability[staffer](func(_ context.Context, s *staffer) error { got = s; return nil })) || got != staff {
+	if !Allows(page(staff), auth.Ability[staffer](func(_ context.Context, s *staffer) error { got = s; return nil })).Allowed || got != staff {
 		t.Errorf("the ability got %v, want the panels' user %v", got, staff)
 	}
 	if logged.Len() != 0 {
@@ -121,12 +117,12 @@ func TestAllowsAsksTheAbilityAboutThePanelsUser(t *testing.T) {
 func TestAllowsRefusesGuestsUnlessTheAbilityTakesThem(t *testing.T) {
 	ran := false
 	members := auth.Ability[member](func(context.Context, *member) error { ran = true; return nil })
-	if Allows(guestContext{}, members) || ran {
+	if Allows(guestContext{}, members).Allowed || ran {
 		t.Errorf("a guest was allowed, or the ability ran (%v)", ran)
 	}
 	var seen *member = &member{}
 	anyone := auth.GuestAbility[member](func(_ context.Context, m *member) error { seen = m; return nil })
-	if !Allows(guestContext{}, anyone) || seen != nil {
+	if !Allows(guestContext{}, anyone).Allowed || seen != nil {
 		t.Errorf("a guest ability refused a guest, or got %v", seen)
 	}
 }
@@ -156,7 +152,7 @@ func TestAllowsRefusesWhatFailsAndLogsIt(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			logged := logs(t)
-			if Allows(page(c.user), c.ability) {
+			if Allows(page(c.user), c.ability).Allowed {
 				t.Fatal("allowed")
 			}
 			if !strings.Contains(logged.String(), c.log) {
@@ -168,19 +164,19 @@ func TestAllowsRefusesWhatFailsAndLogsIt(t *testing.T) {
 	logged := logs(t)
 	broken := func(*article) auth.Ability[member] { panic("policy bug") }
 	ctx := &ctxtable.TableRowAction[article]{Context: ctxbase.NewContext(requestAs(&User[member]{Model: &member{ID: 1}}), httptest.NewRecorder()), Model: &article{}}
-	if Row(broken)(ctx) || !strings.Contains(logged.String(), "policy bug") {
+	if Row(broken)(ctx).Allowed || !strings.Contains(logged.String(), "policy bug") {
 		t.Errorf("a panicking policy was allowed, or not logged:\n%s", logged)
 	}
 }
 
 func TestPageAndForAreCallbacks(t *testing.T) {
 	admins := auth.Ability[member](func(_ context.Context, m *member) error { return auth.Allow(m.Admin) })
-	if !Page(admins)(page(&User[member]{Model: &member{Admin: true}})) || Page(admins)(page(&User[member]{Model: &member{}})) {
+	if !Page(admins)(page(&User[member]{Model: &member{Admin: true}})).Allowed || Page(admins)(page(&User[member]{Model: &member{}})).Allowed {
 		t.Error("Page doesn't follow the ability")
 	}
 	table := &ctxtable.Table[article]{}
 	table.Context = ctxbase.NewContext(requestAs(&User[member]{Model: &member{Admin: true}}), httptest.NewRecorder())
-	if !For[*ctxtable.Table[article]](admins)(table) {
+	if !For[*ctxtable.Table[article]](admins)(table).Allowed {
 		t.Error("For refused an admin")
 	}
 }
@@ -192,30 +188,53 @@ func TestRecordRowAndBulkPassTheRecords(t *testing.T) {
 	record := func(a *article) *ctxpanel.PanelPageRecord[article] {
 		return ctxpanel.NewPanelPageRecordContext(requestAs(bob), httptest.NewRecorder(), a)
 	}
-	if !Record(editArticle)(record(&own)) || Record(editArticle)(record(&other)) {
+	if !Record(editArticle)(record(&own)).Allowed || Record(editArticle)(record(&other)).Allowed {
 		t.Error("Record doesn't follow the page's record")
 	}
-	if Record(editArticle)(record(nil)) {
+	if Record(editArticle)(record(nil)).Allowed {
 		t.Error("Record allowed a page without its record")
 	}
 
 	row := func(a *article) *ctxtable.TableRowAction[article] {
 		return &ctxtable.TableRowAction[article]{Context: ctxbase.NewContext(requestAs(bob), httptest.NewRecorder()), Model: a}
 	}
-	if !Row(editArticle)(row(&own)) || Row(editArticle)(row(&other)) {
+	if !Row(editArticle)(row(&own)).Allowed || Row(editArticle)(row(&other)).Allowed {
 		t.Error("Row doesn't follow the row's record")
 	}
 
 	bulk := func(models ...article) *ctxtable.TableBulkAction[article] {
 		return &ctxtable.TableBulkAction[article]{Context: ctxbase.NewContext(requestAs(bob), httptest.NewRecorder()), Models: models}
 	}
-	if !Bulk(editArticle)(bulk(own, own)) {
+	if !Bulk(editArticle)(bulk(own, own)).Allowed {
 		t.Error("Bulk refused records the ability allows")
 	}
-	if Bulk(editArticle)(bulk(own, other)) {
+	if Bulk(editArticle)(bulk(own, other)).Allowed {
 		t.Error("Bulk allowed a selection with a refused record")
 	}
-	if Bulk(editArticle)(bulk()) {
+	if Bulk(editArticle)(bulk()).Allowed {
 		t.Error("Bulk allowed an empty selection")
+	}
+}
+
+// A Laravel denial keeps its message and status in Iridium's answer.
+func TestAllowsKeepsTheDenialsMessageAndStatus(t *testing.T) {
+	u := page(&User[member]{Model: &member{ID: 1}})
+	for name, c := range map[string]struct {
+		denial  error
+		status  int
+		message string
+	}{
+		"deny":         {auth.Deny("Only editors."), 0, "Only editors."},
+		"not found":    {auth.DenyAsNotFound(), http.StatusNotFound, ""},
+		"other status": {auth.DenyWithStatus(http.StatusTooManyRequests, "Slow down."), http.StatusTooManyRequests, "Slow down."},
+	} {
+		denial := c.denial
+		answer := Allows(u, auth.Ability[member](func(context.Context, *member) error { return denial }))
+		if answer.Allowed || answer.Status != c.status || (c.message != "" && answer.Message != c.message) {
+			t.Errorf("%s: %+v", name, answer)
+		}
+	}
+	if answer := Record(editArticle)(ctxpanel.NewPanelPageRecordContext(requestAs(&User[member]{Model: &member{ID: 1}}), httptest.NewRecorder(), nil)); answer.Status != http.StatusNotFound {
+		t.Errorf("a page without its record: %+v", answer)
 	}
 }
