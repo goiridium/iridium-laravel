@@ -136,7 +136,7 @@ var errAnswer = errors.New("the answer isn't ready")
 // adminApp is a panel at /admin that requires sign-in, with test routes:
 // /admin/_test/flag tells whether exports (and unknown) are on, and
 // /admin/_test/cached tells what Cached gives, computing it once a minute.
-func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp {
+func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
 	mux.HandleFunc("GET /admin/_test/flag", func(w http.ResponseWriter, r *http.Request) {
 		ctx := ctxbase.NewContext(r, w)
 		on, err := iridiumlaravel.Active(&ctx, exports)
@@ -163,7 +163,11 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 		Middleware(middleware.Recovery, middleware.SecurityHeaders, middleware.CSRF).
 		PanelMiddleware(middleware.Compression, middleware.Spa, middleware.ErrorPages)
 	p.AuthMiddleware(middleware.RequireUserAccount)
-	return iridium.NewApp(cfg).RegisterPanels(p)
+	app, err := iridium.NewApp(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return app.RegisterPanels(p), nil
 }
 
 // served is the plugin of the latest serve, whose App is the process's.

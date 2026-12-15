@@ -5,8 +5,12 @@
 //
 //	laravel.Options{
 //		Packages: []laravel.Package{
-//			iridiumlaravel.New(func(mux *http.ServeMux, cfg *config.IridiumConfig) *iridium.IridiumApp {
-//				return iridium.NewApp(cfg).RegisterPanels(panels.NewAdminPanel(mux))
+//			iridiumlaravel.New(func(mux *http.ServeMux, cfg *config.IridiumConfig) (*iridium.IridiumApp, error) {
+//				app, err := iridium.NewApp(cfg)
+//				if err != nil {
+//					return nil, err
+//				}
+//				return app.RegisterPanels(panels.NewAdminPanel(mux)), nil
 //			}),
 //		},
 //	}
@@ -70,8 +74,10 @@ const (
 )
 
 // Builder builds the Iridium app: its panels on mux, with cfg (keys, name,
-// environment and the other settings Laravel has already filled in).
-type Builder func(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp
+// environment and the other settings Laravel has already filled in). Its
+// error, such as iridium.NewApp's for a config that fails Validate, is
+// Register's.
+type Builder func(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error)
 
 // Plugin is the Laravel package that serves an Iridium app.
 //

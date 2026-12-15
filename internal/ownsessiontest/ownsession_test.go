@@ -90,7 +90,7 @@ var migrations = []db.Migration{{Name: "0001_create_users_table", Run: func(ctx 
 
 // adminApp is a panel at /admin with Iridium's login page and a reports
 // page that needs a user, and a test route that tells who the panel's user is.
-func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp {
+func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
 	mux.HandleFunc("GET /admin/_test/user", func(w http.ResponseWriter, r *http.Request) {
 		ctx := ctxbase.NewContext(r, w)
 		if u, ok := ctx.UserAs[*iridiumlaravel.User[User]](); ok {
@@ -107,7 +107,11 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 		PanelMiddleware(middleware.Compression, middleware.Spa, middleware.ErrorPages)
 	p.StandalonePages(example.UserLoginPage())
 	p.AuthMiddleware(middleware.RequireUserAccount)
-	return iridium.NewApp(cfg).RegisterPanels(p)
+	app, err := iridium.NewApp(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return app.RegisterPanels(p), nil
 }
 
 func serve(t *testing.T) *laraveltest.Client {

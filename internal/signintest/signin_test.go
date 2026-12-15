@@ -83,7 +83,7 @@ var migrations = []db.Migration{{Name: "0001_create_users_table", Run: func(ctx 
 // adminApp is a panel at /admin that requires sign-in, with two test routes
 // beneath it: what Iridium makes of the request's user, and Iridium's own
 // logout as a panel's menu action runs it.
-func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp {
+func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
 	mux.HandleFunc("GET /admin/_test/user", func(w http.ResponseWriter, r *http.Request) {
 		ctx := ctxbase.NewContext(r, w)
 		found, ok := ctx.User()
@@ -109,7 +109,11 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 		Middleware(middleware.Recovery, middleware.SecurityHeaders, middleware.CSRF).
 		PanelMiddleware(middleware.Compression, middleware.Spa, middleware.ErrorPages)
 	p.AuthMiddleware(middleware.RequireUserAccount)
-	return iridium.NewApp(cfg).RegisterPanels(p)
+	app, err := iridium.NewApp(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return app.RegisterPanels(p), nil
 }
 
 // serve returns a client for an app that signs in to the admin panel through

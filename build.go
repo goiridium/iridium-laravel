@@ -145,16 +145,14 @@ func (p *Plugin) buildApp(cfg *config.Config) (*built, error) {
 	return b, nil
 }
 
-// callBuilder runs the builder. iridium.NewApp panics on a config that
-// fails its Validate, so a panic is Register's error, which names the
-// problem, rather than a crash of every command.
-func (p *Plugin) callBuilder(mux *http.ServeMux) (app *iridium.IridiumApp, err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			app, err = nil, fmt.Errorf("iridium: building the app: %v", v)
-		}
-	}()
-	if app = p.build(mux, p.cfg); app == nil {
+// callBuilder runs the builder, whose error (iridium.NewApp's for a config
+// that fails its Validate, say) is Register's.
+func (p *Plugin) callBuilder(mux *http.ServeMux) (*iridium.IridiumApp, error) {
+	app, err := p.build(mux, p.cfg)
+	if err != nil {
+		return nil, fmt.Errorf("iridium: building the app: %w", err)
+	}
+	if app == nil {
 		return nil, errors.New("iridium: the builder returned no app")
 	}
 	return app, nil

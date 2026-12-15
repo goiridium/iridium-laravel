@@ -92,14 +92,17 @@ func TestMountsAreNamedForLinks(t *testing.T) {
 	client.Get(link).AssertOK()
 }
 
-// A builder that panics, as iridium.NewApp does on a config that fails its
-// Validate, is an error, and so is one that returns no app.
-func TestCallBuilderTurnsAPanicIntoAnError(t *testing.T) {
-	p := New(func(*http.ServeMux, *iconfig.IridiumConfig) *iridium.IridiumApp { panic("bad cookie prefix") })
-	if _, err := p.callBuilder(http.NewServeMux()); err == nil || !strings.Contains(err.Error(), "bad cookie prefix") {
-		t.Errorf("a panicking builder: %v", err)
+// A builder's error, such as iridium.NewApp's for a config that fails its
+// Validate, is Register's, and so is a builder that returns no app.
+func TestCallBuilderReturnsTheBuildersError(t *testing.T) {
+	p := New(func(_ *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
+		cfg.CookiePrefix = "bad prefix;"
+		return iridium.NewApp(cfg)
+	})
+	if _, err := p.callBuilder(http.NewServeMux()); err == nil || !strings.Contains(err.Error(), "building the app") {
+		t.Errorf("a config NewApp refuses: %v", err)
 	}
-	p = New(func(*http.ServeMux, *iconfig.IridiumConfig) *iridium.IridiumApp { return nil })
+	p = New(func(*http.ServeMux, *iconfig.IridiumConfig) (*iridium.IridiumApp, error) { return nil, nil })
 	if _, err := p.callBuilder(http.NewServeMux()); err == nil {
 		t.Error("a builder that returned no app was accepted")
 	}

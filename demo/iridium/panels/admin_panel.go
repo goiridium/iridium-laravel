@@ -23,7 +23,10 @@ import (
 // your main, with a config that sets AppKey, AppEncryptionKey and AppEnv:
 //
 //	mux := http.NewServeMux()
-//	err := iridium.NewApp(cfg).RegisterPanels(panels.NewAdminPanel(mux)).Serve(mux)
+//	app, err := iridium.NewApp(cfg)
+//	if err == nil {
+//		err = app.RegisterPanels(panels.NewAdminPanel(mux)).Serve(mux)
+//	}
 func NewAdminPanel(mux *http.ServeMux) *panel.Panel {
 	p := panel.New(mux).
 		ID("admin").

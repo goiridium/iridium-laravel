@@ -21,7 +21,7 @@ var errWidget = errors.New("the widget broke")
 // request, and one that panics behind Iridium's Recovery. A process builds
 // one Iridium app, from the first test that registers the plugin, so every
 // test of the package serves this one.
-func AdminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp {
+func AdminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
 	mux.Handle("GET /admin/_test/panic", middleware.Recovery(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(errWidget)
 	})))
@@ -38,5 +38,9 @@ func AdminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 		PanelItems(example.GetDefaultDashboard()).
 		Middleware(middleware.Recovery, middleware.SecurityHeaders, middleware.CSRF).
 		PanelMiddleware(middleware.Compression, middleware.Spa, middleware.ErrorPages)
-	return iridium.NewApp(cfg).RegisterPanels(p)
+	app, err := iridium.NewApp(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return app.RegisterPanels(p), nil
 }
