@@ -76,8 +76,8 @@ func TestTheScaffoldBuilds(t *testing.T) {
 }
 
 // workspace has the application at dir build in the plugin's workspace,
-// less its demo, when the plugin has one; its go.mod replaces the plugin
-// either way.
+// less its demo, with the workspace's replacements, when the plugin has one;
+// its go.mod replaces the plugin either way.
 func workspace(t *testing.T, root, dir string) {
 	t.Helper()
 	cmd := exec.Command("go", "env", "GOWORK")
@@ -97,8 +97,12 @@ func workspace(t *testing.T, root, dir string) {
 		t.Fatal(err)
 	}
 	var parsed struct {
-		Go  string
-		Use []struct{ DiskPath string }
+		Go      string
+		Use     []struct{ DiskPath string }
+		Replace []struct {
+			Old struct{ Path, Version string }
+			New struct{ Path, Version string }
+		}
 	}
 	if err := json.Unmarshal(listed, &parsed); err != nil {
 		t.Fatal(err)
@@ -114,6 +118,18 @@ func workspace(t *testing.T, root, dir string) {
 		}
 	}
 	content := "go " + parsed.Go + "\n\nuse (\n\t" + strings.Join(uses, "\n\t") + "\n)\n"
+	for _, r := range parsed.Replace {
+		old, replacement := r.Old.Path, r.New.Path
+		if r.Old.Version != "" {
+			old += " " + r.Old.Version
+		}
+		if r.New.Version != "" {
+			replacement += " " + r.New.Version
+		} else if !filepath.IsAbs(replacement) {
+			replacement = filepath.Join(filepath.Dir(work), replacement)
+		}
+		content += "\nreplace " + old + " => " + replacement + "\n"
+	}
 	if err := os.WriteFile(filepath.Join(dir, "go.work"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
