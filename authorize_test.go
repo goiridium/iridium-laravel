@@ -195,7 +195,7 @@ func TestRecordRowAndBulkPassTheRecords(t *testing.T) {
 	own, other := article{ID: 1, AuthorID: 2}, article{ID: 2, AuthorID: 1}
 
 	record := func(a *article) *ctxpanel.PanelPageRecord[article] {
-		return ctxpanel.NewPanelPageRecordContext(requestAs(bob), httptest.NewRecorder(), a)
+		return ctxpanel.NewPanelPageRecordContext[article](requestAs(bob), httptest.NewRecorder(), a)
 	}
 	if !allowed(Record(editArticle)(record(&own))) || allowed(Record(editArticle)(record(&other))) {
 		t.Error("Record doesn't follow the page's record")
@@ -235,7 +235,7 @@ func TestAllowsKeepsTheDenialsMessageAndStatus(t *testing.T) {
 	}{
 		"deny":         {auth.Deny("Only editors."), 0, "Only editors."},
 		"not found":    {auth.DenyAsNotFound(), http.StatusNotFound, ""},
-		"other status": {auth.DenyWithStatus(http.StatusTooManyRequests, "Slow down."), http.StatusTooManyRequests, "Slow down."},
+		"other status": {auth.DenyWithStatus(http.StatusTooManyRequests), http.StatusTooManyRequests, ""},
 	} {
 		denial := c.denial
 		answer, err := Allows(u, auth.Ability[member](func(context.Context, *member) error { return denial }))
@@ -243,7 +243,7 @@ func TestAllowsKeepsTheDenialsMessageAndStatus(t *testing.T) {
 			t.Errorf("%s: %+v", name, answer)
 		}
 	}
-	if answer, _ := Record(editArticle)(ctxpanel.NewPanelPageRecordContext(requestAs(&User[member]{Model: &member{ID: 1}}), httptest.NewRecorder(), nil)); answer.Status != http.StatusNotFound {
+	if answer, _ := Record(editArticle)(ctxpanel.NewPanelPageRecordContext[article](requestAs(&User[member]{Model: &member{ID: 1}}), httptest.NewRecorder(), nil)); answer.Status != http.StatusNotFound {
 		t.Errorf("a page without its record: %+v", answer)
 	}
 }

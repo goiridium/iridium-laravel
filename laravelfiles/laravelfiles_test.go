@@ -195,8 +195,8 @@ func TestLoadServesStoredFiles(t *testing.T) {
 	w := newWorld(t)
 	for _, disk := range []string{"public", "s3"} {
 		d := w.driver(Disk(disk))
-		image := store(t, d, "photo.png", png)
-		page := store(t, d, "page.html", []byte("<script>alert(1)</script>"))
+		image := store(t, w.ctx, d, "photo.png", png)
+		page := store(t, w.ctx, d, "page.html", []byte("<script>alert(1)</script>"))
 
 		response := httptest.NewRecorder()
 		if err := d.Load(response, httptest.NewRequest(http.MethodGet, "/load", nil).WithContext(w.ctx), image, "posts"); err != nil {
@@ -230,13 +230,13 @@ func TestLoadServesStoredFiles(t *testing.T) {
 }
 
 // store saves an upload in posts on d.
-func store(t *testing.T, d *Driver, name string, body []byte) string {
+func store(t *testing.T, ctx context.Context, d *Driver, name string, body []byte) string {
 	t.Helper()
-	id, err := d.Process(w.ctx, upload(t, name, body), "posts", "draft-1")
+	id, err := d.Process(ctx, upload(t, name, body), "posts", "draft-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.MoveProcessed(w.ctx, id, "posts", "draft-1"); err != nil {
+	if err := d.MoveProcessed(ctx, id, "posts", "draft-1"); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -246,7 +246,7 @@ func TestURLFollowsTheDisk(t *testing.T) {
 	w := newWorld(t)
 	stored := map[string]string{}
 	for _, disk := range []string{"public", "local", "vault", "s3"} {
-		stored[disk] = store(t, w.driver(Disk(disk)), "photo.png", png)
+		stored[disk] = store(t, w.ctx, w.driver(Disk(disk)), "photo.png", png)
 	}
 	link := func(disk string) string {
 		t.Helper()
