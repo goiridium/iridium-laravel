@@ -2,7 +2,9 @@ package iridiumlaravel
 
 import (
 	"log/slog"
+	"net/http"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -21,23 +23,48 @@ func laravelConfig() *config.Config {
 	return cfg
 }
 
-func TestEnvironment(t *testing.T) {
+func TestConfigureReadsLaravelsEnvironment(t *testing.T) {
 	for _, tc := range []struct {
 		laravel config.Environment
 		want    iconfig.Env
-		known   bool
+		warns   bool
 	}{
-		{config.Local, iconfig.EnvDevelopment, true},
-		{config.Testing, iconfig.EnvTest, true},
-		{config.Staging, iconfig.EnvProduction, true},
-		{config.Production, iconfig.EnvProduction, true},
-		{"dev", iconfig.EnvDevelopment, true},
-		{"qa", iconfig.EnvProduction, false},
+		{config.Local, iconfig.EnvDevelopment, false},
+		{config.Testing, iconfig.EnvTest, false},
+		{config.Staging, iconfig.EnvStaging, false},
+		{config.Production, iconfig.EnvProduction, false},
+		{"dev", iconfig.EnvDevelopment, false},
+		{"qa", iconfig.EnvProduction, true},
 	} {
-		got, known := environment(tc.laravel)
-		if got != tc.want || known != tc.known {
-			t.Errorf("environment(%q) = %v, %v; want %v, %v", tc.laravel, got, known, tc.want, tc.known)
+		cfg := laravelConfig()
+		cfg.App.Env = tc.laravel
+		ic := iconfig.New()
+		warned := false
+		if err := configure(cfg, ic, func(string, ...any) { warned = true }); err != nil {
+			t.Fatal(err)
 		}
+		if ic.AppEnv != tc.want || warned != tc.warns {
+			t.Errorf("APP_ENV=%q: AppEnv = %v (warned %v); want %v (warned %v)", tc.laravel, ic.AppEnv, warned, tc.want, tc.warns)
+		}
+	}
+}
+
+func TestConfigureReportsToLaravel(t *testing.T) {
+	ic := iconfig.New()
+	if err := configure(laravelConfig(), ic, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if ic.ErrorReporter == nil {
+		t.Error("configure left Iridium's ErrorReporter unset")
+	}
+	own := func(*http.Request, error) {}
+	ic = iconfig.New()
+	ic.ErrorReporter = own
+	if err := configure(laravelConfig(), ic, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if reflect.ValueOf(ic.ErrorReporter).Pointer() != reflect.ValueOf(own).Pointer() {
+		t.Error("configure replaced the app's own ErrorReporter")
 	}
 }
 

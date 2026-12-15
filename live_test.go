@@ -78,8 +78,12 @@ func (b *broadcasts) take() []string {
 func capture(t *testing.T) *broadcasts {
 	t.Helper()
 	got := &broadcasts{}
-	sse.GlobalBroker.Relay(got.add)
-	t.Cleanup(func() { sse.GlobalBroker.Relay(nil) })
+	b := processBroker()
+	if b == nil {
+		t.Fatal("capture needs the process's Iridium app: build it first")
+	}
+	b.Relay(got.add)
+	t.Cleanup(func() { b.Relay(nil) })
 	return got
 }
 
@@ -263,7 +267,9 @@ func relayClient(t *testing.T, listeners ...laravel.Listener) *laraveltest.Clien
 	processRelay = sync.OnceValue(newProcessRelay)
 	t.Cleanup(func() {
 		relaying.Store(false)
-		sse.GlobalBroker.Relay(nil)
+		if b := processBroker(); b != nil {
+			b.Relay(nil)
+		}
 	})
 	return liveClient(t, New(AdminApp).RelayDatabase(), listeners...)
 }
@@ -289,7 +295,7 @@ func TestRelayDatabaseCarriesUpdatesBetweenProcesses(t *testing.T) {
 	}
 
 	// The flush tick writes what was sent to the broker directly.
-	sse.GlobalBroker.UpdateByFEID("direct")
+	processBroker().UpdateByFEID("direct")
 	must(t, client.Tick("iridium-relay-flush"))
 	client.AssertDatabaseCount(relay.Table, 2)
 

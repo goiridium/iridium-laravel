@@ -95,7 +95,7 @@ func Refresh(ctx context.Context, feids ...string) error {
 
 // refresh sends the refreshes feids name, then relays them.
 func refresh(ctx context.Context, feids []string) error {
-	if b := sse.GlobalBroker; b != nil {
+	if b := processBroker(); b != nil {
 		for _, f := range feids {
 			panel, feid, prefix := parseFEID(f)
 			if feid == "" {
@@ -114,7 +114,7 @@ func refresh(ctx context.Context, feids []string) error {
 // warn tells the forms editing record id that it changed or was deleted.
 func warn(ctx context.Context, recordFEID, id string, deleted bool) error {
 	panel, feid, prefix := parseFEID(recordFEID)
-	if b := sse.GlobalBroker.ForPanel(panel); b != nil && feid != "" && id != "" {
+	if b := processBroker().ForPanel(panel); b != nil && feid != "" && id != "" {
 		switch {
 		case deleted && prefix:
 			b.RecordDeletedByFEIDPrefix(feid, id)
@@ -186,7 +186,7 @@ func (p *Plugin) RelayDatabase() *Plugin {
 }
 
 // processRelay is the relay of the process, made by the first Register of a
-// Plugin with RelayDatabase: Iridium's broker is the process's.
+// Plugin with RelayDatabase: it carries the broker of the process's app.
 var processRelay = sync.OnceValue(newProcessRelay)
 
 func newProcessRelay() *relay.Relay {
@@ -197,12 +197,12 @@ func newProcessRelay() *relay.Relay {
 // broker.
 var (
 	deliverRelayed = func(e sse.Envelope) {
-		if b := sse.GlobalBroker; b != nil {
+		if b := processBroker(); b != nil {
 			b.Deliver(e)
 		}
 	}
 	resyncRelayed = func() {
-		if b := sse.GlobalBroker; b != nil {
+		if b := processBroker(); b != nil {
 			b.Resync()
 		}
 	}

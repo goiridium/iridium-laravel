@@ -1,19 +1,20 @@
 package iridiumlaravel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"go.laravel.com/config"
 	"go.laravel.com/web"
 
 	iconfig "github.com/goiridium/iridium/config"
-	"github.com/goiridium/iridium/core/auth/user"
-	"github.com/goiridium/iridium/core/driver/gormdriver"
 	"github.com/goiridium/iridium/core/iridium"
+	"github.com/goiridium/iridium/network/sse"
 	"gorm.io/gorm"
 )
 
@@ -23,6 +24,37 @@ var process struct {
 	once  sync.Once
 	built *built
 	err   error
+}
+
+// current is process.built once it is built, for the package-level helpers
+// (Refresh, the relay, the inbox's channel) that run outside a registration.
+var current atomic.Pointer[built]
+
+// processApp is the app this process serves, or nil before it is built (in
+// a command that runs before the key is set, say).
+func processApp() *iridium.IridiumApp {
+	if b := current.Load(); b != nil {
+		return b.app
+	}
+	return nil
+}
+
+// processBroker is the process's app's broker, or nil before it is built.
+func processBroker() *sse.Broker {
+	if app := processApp(); app != nil {
+		return app.Broker()
+	}
+	return nil
+}
+
+// appContext is ctx carrying the process's app (its config, broker and
+// notification centre), for work outside Iridium's requests: a job, a
+// listener, a Laravel handler.
+func appContext(ctx context.Context) context.Context {
+	if app := processApp(); app != nil {
+		return app.Context(ctx)
+	}
+	return ctx
 }
 
 // built is an Iridium app, built and initialized.
@@ -56,7 +88,12 @@ func (b *built) claim(cfg *config.Config) bool {
 // buildOnce returns the process's Iridium app, which p builds if no Plugin
 // has yet. A failed build fails every later call too.
 func (p *Plugin) buildOnce(cfg *config.Config) (*built, error) {
-	process.once.Do(func() { process.built, process.err = p.buildApp(cfg) })
+	process.once.Do(func() {
+		process.built, process.err = p.buildApp(cfg)
+		if process.err == nil {
+			current.Store(process.built)
+		}
+	})
 	if process.err != nil {
 		return nil, process.err
 	}
@@ -81,14 +118,17 @@ func (p *Plugin) buildApp(cfg *config.Config) (*built, error) {
 			return nil, fmt.Errorf("iridium: opening GORM on DATABASE_URL: %w", err)
 		}
 		b.gormDB = gdb
-		gormdriver.SetGlobalDB(gdb)
 	}
+	// The builder's panels reach the GORM pool through p.DB.
+	p.built = b
+	defer func() {
+		if b.app == nil {
+			p.built = nil
+		}
+	}()
 
 	if p.signIn != nil {
 		p.signIn.install(p.cfg)
-	}
-	if p.users != nil {
-		user.UserFactory = p.users
 	}
 	b.mux = http.NewServeMux()
 	b.app = p.build(b.mux, p.cfg)
@@ -100,8 +140,7 @@ func (p *Plugin) buildApp(cfg *config.Config) (*built, error) {
 	}
 	b.app.ObserveRoutes(func(pattern string) { b.patterns = append(b.patterns, pattern) })
 	b.app.Initialize(b.mux)
-	b.handler = &handler{mux: b.mux, names: newRouteNames(b.patterns), readTimeout: p.cfg.GetReadTimeout()}
-	reportPanics()
+	b.handler = &handler{mux: b.mux, next: b.app.Middleware(b.mux), broker: b.app.Broker(), names: newRouteNames(b.patterns), readTimeout: p.cfg.GetReadTimeout()}
 	return b, nil
 }
 

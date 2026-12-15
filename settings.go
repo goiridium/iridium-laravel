@@ -47,7 +47,8 @@ func configure(cfg *config.Config, ic *iconfig.IridiumConfig, warn func(msg stri
 		ic.AppName = cfg.App.Name
 	}
 	if ic.AppEnv == iconfig.EnvProduction {
-		env, known := environment(cfg.App.Env)
+		// Iridium's ParseEnv knows Laravel's names (local, testing).
+		env, known := iconfig.ParseEnv(string(cfg.App.Env))
 		if !known {
 			warn("iridium: APP_ENV names an environment Iridium doesn't know, so Iridium runs with production settings: set Config().AppEnv to choose others",
 				"APP_ENV", string(cfg.App.Env))
@@ -63,23 +64,10 @@ func configure(cfg *config.Config, ic *iconfig.IridiumConfig, warn func(msg stri
 	if ic.InternalLogLevel == defaults.InternalLogLevel {
 		ic.InternalLogLevel = iridiumLevel(cfg.Log)
 	}
-	return nil
-}
-
-// environment maps Laravel's APP_ENV to Iridium's environment: local is
-// development, testing is test, and staging and production are production.
-// Other names go through Iridium's ParseEnv; known is false for a name
-// neither knows, which runs as production.
-func environment(env config.Environment) (_ iconfig.Env, known bool) {
-	switch env {
-	case config.Local:
-		return iconfig.EnvDevelopment, true
-	case config.Testing:
-		return iconfig.EnvTest, true
-	case config.Staging, config.Production:
-		return iconfig.EnvProduction, true
+	if ic.ErrorReporter == nil {
+		ic.ErrorReporter = reportError
 	}
-	return iconfig.ParseEnv(string(env))
+	return nil
 }
 
 // underBase resolves a relative storage path against Laravel's base path, as

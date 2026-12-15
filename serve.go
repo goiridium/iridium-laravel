@@ -2,6 +2,7 @@ package iridiumlaravel
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,15 +20,20 @@ import (
 	"go.laravel.com/web"
 
 	iconfig "github.com/goiridium/iridium/config"
+	"github.com/goiridium/iridium/core/report"
 	"github.com/goiridium/iridium/i18n"
-	imiddleware "github.com/goiridium/iridium/network/middleware"
 	"github.com/goiridium/iridium/network/routes"
 	"github.com/goiridium/iridium/network/sse"
 )
 
 // handler serves Iridium's mux on Laravel's router.
 type handler struct {
-	mux         *http.ServeMux
+	mux *http.ServeMux
+	// next serves a request: mux, wrapped in the app's Middleware, so every
+	// request carries the app (its config, guard, broker and centre), the
+	// app's own routes on the mux included, as under Iridium's own server.
+	next        http.Handler
+	broker      *sse.Broker // the app's, whose streams end on shutdown
 	names       *routeNames
 	readTimeout time.Duration
 
@@ -46,7 +52,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			defer span.End()
 		}
 	}
-	h.mux.ServeHTTP(w, r.WithContext(ctx))
+	h.next.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // spanName names the span of a request Laravel traces: Iridium's pattern
@@ -92,14 +98,15 @@ func newRouteNames(patterns []string) *routeNames {
 	return names
 }
 
-// reportPanic hands a panic Iridium's Recovery caught to Laravel's error
-// reporting, as Laravel's kernel does its own: as a *web.PanicError.
-func reportPanic(r *http.Request, value any, stack []byte) {
-	laravel.Report(r.Context(), &web.PanicError{Value: value, Stack: stack})
+// reportError is Iridium's ErrorReporter: it hands each error that failed
+// an Iridium request to Laravel's error reporting. A panic Iridium's Recovery
+// caught goes as a *web.PanicError, as Laravel's kernel reports its own.
+func reportError(r *http.Request, err error) {
+	if p, ok := errors.AsType[*report.Panic](err); ok {
+		err = &web.PanicError{Value: p.Value, Stack: p.Stack}
+	}
+	laravel.Report(r.Context(), err)
 }
-
-// reportPanics has Iridium's Recovery report to Laravel (see reportPanic).
-func reportPanics() { imiddleware.OnPanic(reportPanic) }
 
 // closeStreamsOnShutdown has the server serving r end Iridium's event
 // streams when it shuts down, as Iridium's own server does. A browser keeps
@@ -113,7 +120,7 @@ func (h *handler) closeStreamsOnShutdown(r *http.Request) {
 		return
 	}
 	if _, seen := h.servers.LoadOrStore(srv, true); !seen {
-		srv.RegisterOnShutdown(sse.GlobalBroker.Close)
+		srv.RegisterOnShutdown(h.broker.Close)
 	}
 	h.last.Store(srv)
 }

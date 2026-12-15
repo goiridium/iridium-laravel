@@ -48,7 +48,6 @@ import (
 	"github.com/goiridium/iridium/core/auth/sessionguard"
 	"github.com/goiridium/iridium/core/files"
 	"github.com/goiridium/iridium/core/iridium"
-	"github.com/goiridium/iridium/network/sse"
 	"gorm.io/gorm"
 
 	"github.com/goiridium/iridium-laravel/internal/relay"
@@ -76,9 +75,12 @@ type Builder func(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.Iridi
 
 // Plugin is the Laravel package that serves an Iridium app.
 //
-// Iridium keeps its app in package globals (its configuration, session
-// store, event broker and GORM connection), so a process serves one Iridium
-// app. The first Plugin to register in a process builds it, and every later
+// A process serves one Iridium app. Iridium keeps each app's state on the
+// app (its configuration, guard, event broker and notification centre), but
+// the plugin's package-level helpers (Refresh, Track, Live, the inbox's
+// notification channel, DispatchBatch and StartWorkflow) run in jobs and
+// listeners that know no app, so they reach the one the process built. The
+// first Plugin to register in a process builds it, and every later
 // registration, from that Plugin or another, mounts the same app. Another
 // Plugin's builder and Config are then unused.
 type Plugin struct {
@@ -251,7 +253,7 @@ func (p *Plugin) Register(app *laravel.Registrar) error {
 	if p.relay {
 		r := processRelay()
 		relaying.Store(true)
-		sse.GlobalBroker.Relay(r.Publish)
+		b.app.Broker().Relay(r.Publish)
 		app.Ticks(relayTicks(r)...)
 	}
 
