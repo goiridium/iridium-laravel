@@ -33,7 +33,7 @@ import (
 //
 // It puts Iridium's routes in the Web group, and serves a sign-in page at
 // each panel's /login, so an app needs no login of its own: it renders the
-// form, throttles failed attempts with Laravel's rate package, checks the
+// form, throttles attempts with Laravel's rate package, checks the
 // password through the app's Users provider and signs in with auth.Login.
 // Logging out from a panel (ctx.LogoutUser) ends the Laravel session through
 // a signed link. UseAppLogin sends users to the app's own login instead.
@@ -119,7 +119,8 @@ func Only[U any, A ~func(ctx context.Context, user *U) error](ability A) SignInO
 
 // SignInLimit sets how many failed sign-ins an email address may have from
 // one IP address on the plugin's sign-in page (rate.PerMinute(5) unless set).
-// The counts live in Laravel's cache, so every server sharing it shares them.
+// The address's case and accents don't matter. The counts live in Laravel's
+// cache, so every server sharing it shares them.
 func SignInLimit(limit rate.Limit) SignInOption {
 	return func(s *signIn) { s.limit = limit }
 }

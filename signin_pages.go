@@ -9,6 +9,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/rate"
+	"go.laravel.com/str"
 	"go.laravel.com/urls"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -94,18 +95,23 @@ func (s *signIn) render(r *web.Request, panelPath, notice string, status int) *w
 }
 
 // store signs a user in from the sign-in page: Laravel validates the form,
-// rate limits failed attempts by email address and IP address, and checks
-// the password through the app's Users provider; auth.Login then signs the
-// user in. A user Only refuses fails as a wrong password does, so the page
-// doesn't tell who may use the panel.
+// counts the attempt by email address and IP address, and checks the
+// password through the app's Users provider; auth.Login then signs the user
+// in, and the count is cleared. A user Only refuses fails as a wrong
+// password does, so the page doesn't tell who may use the panel.
+//
+// As in Laravel's own login throttling, the attempt counts before the
+// password is checked, so attempts sent at once can't slip past the limit
+// while their passwords are checked, and the key ignores accents, which
+// MySQL's default collations ignore when they find the user.
 func (s *signIn) store(panelPath string) web.Handler {
 	return func(r *web.Request) *web.Response {
 		form, err := r.Validate[signInForm]()
 		if err != nil {
 			return web.Fail(err)
 		}
-		key := "iridium-login:" + strings.ToLower(form.Email) + "|" + r.IP()
-		if _, err := rate.Check(r, key, s.limit); err != nil {
+		key := "iridium-login:" + strings.ToLower(str.ASCII(strings.TrimSpace(form.Email))) + "|" + r.IP()
+		if _, err := rate.Attempt(r, key, s.limit); err != nil {
 			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 				return web.Fail(tooMany.On("email", throttled))
 			}
@@ -117,9 +123,6 @@ func (s *signIn) store(panelPath string) web.Handler {
 		}
 		standing := s.judge(r, u)
 		if standing == guest || standing == refused {
-			if err := rate.Hit(r, key, s.limit); err != nil {
-				return web.Fail(err)
-			}
 			return web.Invalid("email", failed)
 		}
 		if err := rate.Clear(r, key); err != nil {

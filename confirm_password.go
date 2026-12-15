@@ -78,16 +78,16 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 		return rules.NewValidationError(wrongPassword)
 	}
 	key := "iridium-confirm-password:" + strconv.FormatUint(uint64(found.GetID()), 10)
-	if _, err := rate.Check(r.Context(), key, confirmLimit); err != nil {
+	// The try counts before the password is checked, as in Laravel's login
+	// throttling, so tries sent at once can't slip past the limit while their
+	// hashes are checked. The right password clears the count.
+	if _, err := rate.Attempt(r.Context(), key, confirmLimit); err != nil {
 		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 			return rules.NewValidationError(fmt.Sprintf(tooManyConfirmTries, int(math.Ceil(tooMany.RetryAfter.Seconds()))))
 		}
-		return failed("couldn't read the user's wrong passwords", err)
+		return failed("couldn't count the try", err)
 	}
 	if !hash.Check(password, found.GetPasswordHash()) {
-		if err := rate.Hit(r.Context(), key, confirmLimit); err != nil {
-			slog.ErrorContext(r.Context(), "iridium: ConfirmPassword couldn't count a wrong password", "error", err)
-		}
 		return rules.NewValidationError(wrongPassword)
 	}
 	if err := rate.Clear(r.Context(), key); err != nil {

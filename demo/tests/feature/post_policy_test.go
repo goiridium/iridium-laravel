@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.laravel.com/hash"
@@ -245,5 +246,41 @@ func TestWrongPasswordsAreThrottled(t *testing.T) {
 		AssertStatus(422).AssertSee("Too many attempts.")
 	if !n.exists(t, n.adaDraft) {
 		t.Fatal("the post was deleted while the user was throttled")
+	}
+}
+
+// Each try counts before its password is checked, so tries sent at once
+// can't all slip past the limit while their hashes are checked.
+func TestWrongPasswordsSentAtOnceStayWithinTheLimit(t *testing.T) {
+	n := newNewsroom(t)
+	modal := viewPage(n.adaDraft) + "/header-actions/delete/modal/form"
+
+	browsers := make([]*laraveltest.Client, 12)
+	loaded := make([]*webtest.Response, len(browsers))
+	for i := range browsers {
+		browsers[i] = n.as(&n.ada)
+		loaded[i] = browsers[i].Get(modal).AssertOK()
+	}
+	answers := make([]*webtest.Response, len(browsers))
+	var sent sync.WaitGroup
+	for i, browser := range browsers {
+		sent.Go(func() {
+			answers[i] = sendOn(t, browser.Client, modal, loaded[i], url.Values{"current_password": {"guess"}})
+		})
+	}
+	sent.Wait()
+
+	checked := 0
+	for _, answer := range answers {
+		answer.AssertStatus(422)
+		switch {
+		case strings.Contains(answer.Body, "The password is incorrect."):
+			checked++
+		case !strings.Contains(answer.Body, "Too many attempts."):
+			t.Fatalf("a try got neither the wrong password's error nor the limit's:\n%s", answer.Body)
+		}
+	}
+	if checked != 5 {
+		t.Errorf("%d of %d tries sent at once had their password checked, want the limit's 5", checked, len(browsers))
 	}
 }

@@ -555,8 +555,11 @@ session cookie today. The CSRF token and anonymous IDs rotate when the resolved 
    - Admin forms set passwords with `hash.Make`.
    - The signed-in user's own password is changed only in a Laravel handler.
 7. **Throttling.**
-   - The plugin's sign-in page throttles itself with Laravel's `rate` (`Check`, `Hit`, `Clear`). Those counts live in
-     Laravel's cache, so they hold across servers. With `UseAppLogin()`, throttling is the app's login handler's job.
+   - The plugin's sign-in page throttles itself with Laravel's `rate`: `Attempt` before the password check, so
+     attempts sent at once can't slip past the limit, and `Clear` after a sign-in, as Laravel's docs have done since
+     laravel/go-framework#653. The key ignores case and accents. Those counts live in Laravel's cache, so they hold
+     across servers. With `UseAppLogin()`, throttling is the app's login handler's job. `ConfirmPassword` counts the
+     same way.
    - Keep any group-wide `Throttle` middleware off Iridium's mounts, because htmx and SSE traffic would use up the
      allowance.
 8. **The demo** switches to shared sign-in on the plugin's page, and drops Iridium's login page. The skeleton has no
