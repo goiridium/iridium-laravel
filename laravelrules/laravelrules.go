@@ -18,6 +18,7 @@ package laravelrules
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/validation"
@@ -34,6 +36,7 @@ import (
 
 	"github.com/goiridium/iridium/core/context/ctxform"
 	"github.com/goiridium/iridium/core/context/ctxrules"
+	"github.com/goiridium/iridium/core/form"
 	"github.com/goiridium/iridium/core/rules"
 
 	iridiumlaravel "github.com/goiridium/iridium-laravel"
@@ -93,8 +96,9 @@ type Form[M, F any] struct {
 // For returns the checks of the app's form struct F over a form of model M:
 //
 //  1. the submitted values are read into a new M by their Go paths
-//     ("Title", "Items[1].Name"), and copied into a new F, field by field of
-//     the same Go name (nested structs and slices too), then through Map;
+//     ("Title", "Items[1].Name"), each decoded by the Iridium field there
+//     (ctxrules.Value), and copied into a new F, field by field of the same
+//     Go name (nested structs and slices too), then through Map;
 //  2. Prepare sets what the rules need besides the values;
 //  3. Laravel's Validator runs F's Rules method, with every field present as
 //     the submitted values have it;
@@ -140,7 +144,14 @@ func (v *Form[M, F]) Rule() *rules.Rule {
 		if path == "" {
 			return nil
 		}
-		messages, err := v.messages(&field.FormSubmit)
+		messages, err := v.messages(&field.FormSubmit, func() (*M, error) {
+			return readModel[M](field.FormValues(), fieldReader(field))
+		})
+		if errors.Is(err, requestmemo.ErrRunning) {
+			// Filling the form struct reads this field, which runs its
+			// rules: the run that is reading it shows its messages.
+			return nil
+		}
 		if err != nil {
 			// A rule's error is shown under its field: log what failed.
 			slog.ErrorContext(ctxrules.Context(ctx), "laravelrules: checking a form", "field", path, "error", err)
@@ -158,8 +169,18 @@ func (v *Form[M, F]) Rule() *rules.Rule {
 // the submit with the messages no field's Rule showed, such as those of a
 // field the form lacks or one Map fills.
 func (v *Form[M, F]) Rest(ctx *ctxform.FormSubmit[M]) error {
+	// The fields are valid by now, so the form's model holds the submission.
+	return v.rest(ctx, ctx.FormModel)
+}
+
+// rest is Rest, with the submitted model from model.
+func (v *Form[M, F]) rest(ctx *ctxform.FormSubmit[M], model func() (*M, error)) error {
 	if v.authorize {
-		f, err := v.fill(ctx)
+		m, err := model()
+		if err != nil {
+			return err
+		}
+		f, err := v.fill(ctx, m)
 		if err != nil {
 			return err
 		}
@@ -170,7 +191,7 @@ func (v *Form[M, F]) Rest(ctx *ctxform.FormSubmit[M]) error {
 			return err
 		}
 	}
-	messages, err := v.messages(ctx)
+	messages, err := v.messages(ctx, model)
 	if err != nil {
 		return err
 	}
@@ -194,12 +215,18 @@ type memoKey struct {
 }
 
 // messages are the form struct's messages for ctx's submission, by the Go
-// path of the field each is for, worked out once for the request.
-func (v *Form[M, F]) messages(ctx *ctxform.FormSubmit[M]) (map[string][]string, error) {
+// path of the field each is for, worked out once for the request from the
+// submitted model that model reads. While they are being worked out, a call
+// for the same submission returns requestmemo.ErrRunning.
+func (v *Form[M, F]) messages(ctx *ctxform.FormSubmit[M], model func() (*M, error)) (map[string][]string, error) {
 	reqCtx := requestContext(ctx)
 	key := memoKey{form: v, values: ctx.FormValues().Encode()}
 	return requestmemo.Do(reqCtx, key, func() (map[string][]string, error) {
-		f, err := v.fill(ctx)
+		m, err := model()
+		if err != nil {
+			return nil, err
+		}
+		f, err := v.fill(ctx, m)
 		if err != nil {
 			return nil, err
 		}
@@ -207,11 +234,9 @@ func (v *Form[M, F]) messages(ctx *ctxform.FormSubmit[M]) (map[string][]string, 
 	})
 }
 
-// fill is a new F holding ctx's submission, through Map and Prepare.
-func (v *Form[M, F]) fill(ctx *ctxform.FormSubmit[M]) (*F, error) {
-	var m M
-	readValues(reflect.ValueOf(&m).Elem(), ctx.FormValues())
-	return v.fillFrom(&m, func(f *F) error {
+// fill is a new F holding the submitted model m, through Map and Prepare.
+func (v *Form[M, F]) fill(ctx *ctxform.FormSubmit[M], m *M) (*F, error) {
+	return v.fillFrom(m, func(f *F) error {
 		if v.prepare == nil {
 			return nil
 		}
@@ -294,22 +319,210 @@ func cmpOr(s, fallback string) string {
 	return s
 }
 
-// readValues sets the fields of m that a form's submitted values name by
-// their Go paths ("Title", "Items[1].Name"), from their text as typed reads
-// it. A value whose path m lacks, or whose text its field can't hold, is
-// left out.
-func readValues(m reflect.Value, values url.Values) {
-	for path, value := range values {
+// reader reads the value of the Iridium field at a Go path ("Items[1].Name")
+// as a value of typ.
+type reader func(path string, typ reflect.Type) (any, error)
+
+// readModel is a new M holding values, the submitted values by Go path, each
+// read by read.
+func readModel[M any](values url.Values, read reader) (*M, error) {
+	m := new(M)
+	if err := readValues(reflect.ValueOf(m).Elem(), values, read); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// readValues sets the fields of m that values name by their Go paths
+// ("Title", "Items[1].Name"), each read by read as its field's type, so
+// Iridium's field decodes it (a time in the field's zone). An empty value is
+// left out, as are a path m lacks, a field whose type Iridium can't decode
+// (see readableType), and a value the field refuses: its own rules show
+// that. Any other failure to read is an error.
+func readValues(m reflect.Value, values url.Values, read reader) error {
+	for _, path := range slices.Sorted(maps.Keys(values)) {
+		if empty(values[path]) {
+			continue
+		}
 		target, ok := walk(m, path)
 		if !ok {
 			continue
 		}
-		v, present, err := typed(target.Type(), value)
-		if err != nil || !present {
+		typ, ok := readableType(target.Type())
+		if !ok {
 			continue
 		}
-		target.Set(v)
+		value, err := read(path, typ)
+		if err != nil {
+			if _, refused := errors.AsType[*form.FieldValidationError](err); refused {
+				continue
+			}
+			return fmt.Errorf("laravelrules: reading %s: %w", path, err)
+		}
+		converted, err := convert(reflect.ValueOf(value), target.Type())
+		if err != nil {
+			return fmt.Errorf("laravelrules: reading %s: %w", path, err)
+		}
+		if converted.IsValid() {
+			target.Set(converted)
+		}
 	}
+	return nil
+}
+
+// empty reports whether a submitted value is empty: no text, or one empty
+// text.
+func empty(value []string) bool {
+	return len(value) == 0 || len(value) == 1 && value[0] == ""
+}
+
+// rootward climbs from any field to the form's root: Iridium reads a path
+// relative to the field asking, and a ".." at the root stays there.
+var rootward = strings.Repeat("../", 32)
+
+// fieldReader reads values through ctx, the context of the field whose rule
+// runs, with Iridium's own decoding (ctxrules.Value). Iridium finds a field
+// by its path in the form's tree, from the field asking, so a Go path
+// becomes a path from the root ("Items[1].Name" is "Items/[1]/Name"). The
+// tree has a node for each layout, and a presentational layout (a section,
+// a grid) adds no Go path, so a field inside one can't be reached this
+// way: Iridium reports a path it can't find (it panics in development),
+// which fails the check.
+func fieldReader(ctx ctxrules.ICtxRule) reader {
+	return func(path string, typ reflect.Type) (value any, err error) {
+		defer func() {
+			if v := recover(); v != nil {
+				value, err = nil, fmt.Errorf("Iridium found no field at %q: a field For reads can't be inside a presentational layout (%v)", path, v)
+			}
+		}()
+		return ctxrules.Value(ctx, rootward+treePath(path), typ)
+	}
+}
+
+// treePath is a Go path as a path in Iridium's form tree: "Items[1].Name" is
+// "Items/[1]/Name".
+func treePath(goPath string) string {
+	var segments []string
+	for _, segment := range strings.Split(goPath, ".") {
+		name, rows, _ := strings.Cut(segment, "[")
+		segments = append(segments, name)
+		if rows != "" {
+			for _, row := range strings.Split(strings.TrimSuffix(rows, "]"), "][") {
+				segments = append(segments, "["+row+"]")
+			}
+		}
+	}
+	return strings.Join(segments, "/")
+}
+
+var timeType = reflect.TypeFor[time.Time]()
+
+// basicTypes are the types Iridium decodes a value as (types.Value), by
+// kind.
+var basicTypes = map[reflect.Kind]reflect.Type{
+	reflect.Bool:    reflect.TypeFor[bool](),
+	reflect.String:  reflect.TypeFor[string](),
+	reflect.Int:     reflect.TypeFor[int](),
+	reflect.Int8:    reflect.TypeFor[int8](),
+	reflect.Int16:   reflect.TypeFor[int16](),
+	reflect.Int32:   reflect.TypeFor[int32](),
+	reflect.Int64:   reflect.TypeFor[int64](),
+	reflect.Uint:    reflect.TypeFor[uint](),
+	reflect.Uint8:   reflect.TypeFor[uint8](),
+	reflect.Uint16:  reflect.TypeFor[uint16](),
+	reflect.Uint32:  reflect.TypeFor[uint32](),
+	reflect.Uint64:  reflect.TypeFor[uint64](),
+	reflect.Float32: reflect.TypeFor[float32](),
+	reflect.Float64: reflect.TypeFor[float64](),
+}
+
+// readableType is the type to have Iridium decode a field of type t as:
+// one of types.Value's types, which convert turns into t. Iridium decodes
+// no named type but time.Time (types.ParseType refuses `type Status
+// string`), so a named type is read as its kind's type (string for Status),
+// a type with an UnmarshalText method as its text, and a struct that
+// converts to time.Time as a time. A pointer to one and a slice of either
+// are read the same way. Any other type isn't readable.
+func readableType(t reflect.Type) (reflect.Type, bool) {
+	switch {
+	case t == timeType:
+		return t, true
+	case reflect.PointerTo(t).Implements(textUnmarshaler):
+		return basicTypes[reflect.String], true
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		elem, ok := readableType(t.Elem())
+		if !ok || elem.Kind() == reflect.Slice {
+			return nil, false
+		}
+		return reflect.PointerTo(elem), true
+	case reflect.Slice:
+		elem, ok := readableType(t.Elem())
+		if !ok || elem.Kind() == reflect.Slice {
+			return nil, false
+		}
+		return reflect.SliceOf(elem), true
+	case reflect.Struct:
+		if t.ConvertibleTo(timeType) {
+			return timeType, true
+		}
+		return nil, false
+	}
+	basic, ok := basicTypes[t.Kind()]
+	return basic, ok
+}
+
+// convert turns v, a value Iridium decoded as readableType(t), into a t. An
+// invalid v (Iridium read nothing) stays invalid.
+func convert(v reflect.Value, t reflect.Type) (reflect.Value, error) {
+	if !v.IsValid() || v.Type() == t {
+		return v, nil
+	}
+	if t != timeType && reflect.PointerTo(t).Implements(textUnmarshaler) && v.Kind() == reflect.String {
+		out := reflect.New(t)
+		if err := out.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(v.String())); err != nil {
+			return reflect.Value{}, err
+		}
+		return out.Elem(), nil
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return reflect.Zero(t), nil
+			}
+			v = v.Elem()
+		}
+		elem, err := convert(v, t.Elem())
+		if err != nil || !elem.IsValid() {
+			return reflect.Value{}, err
+		}
+		out := reflect.New(t.Elem())
+		out.Elem().Set(elem)
+		return out, nil
+	case reflect.Slice:
+		if v.Kind() != reflect.Slice {
+			break
+		}
+		out := reflect.MakeSlice(t, v.Len(), v.Len())
+		for i := range v.Len() {
+			elem, err := convert(v.Index(i), t.Elem())
+			if err != nil {
+				return reflect.Value{}, err
+			}
+			if elem.IsValid() {
+				out.Index(i).Set(elem)
+			}
+		}
+		return out, nil
+	}
+	if v.Kind() == t.Kind() || t.Kind() == reflect.Struct {
+		if v.Type().ConvertibleTo(t) {
+			return v.Convert(t), nil
+		}
+	}
+	return reflect.Value{}, fmt.Errorf("Iridium read a %s, not a %s", v.Type(), t)
 }
 
 // maxRows bounds the slice index a submitted path may name.

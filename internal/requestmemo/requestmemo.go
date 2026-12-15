@@ -4,8 +4,13 @@ package requestmemo
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
+
+// ErrRunning is Do's error for a key whose fn is still running, as when fn
+// itself leads back to Do with its key.
+var ErrRunning = errors.New("requestmemo: the value is being worked out")
 
 type key struct{}
 
@@ -16,7 +21,7 @@ type store struct {
 }
 
 type entry struct {
-	once  sync.Once
+	done  bool
 	value any
 	err   error
 }
@@ -32,19 +37,42 @@ func With(ctx context.Context) context.Context {
 
 // Do returns fn's value and error, worked out once for each k in ctx's memo.
 // k must be comparable. Without a memo in ctx, fn runs every time.
+//
+// A call for k while k's fn runs returns ErrRunning rather than waiting: a
+// request's form is checked on one goroutine, where waiting for the fn that
+// called back into Do would never end. If fn panics, the next call runs
+// it again.
 func Do[T any](ctx context.Context, k any, fn func() (T, error)) (T, error) {
 	s, ok := ctx.Value(key{}).(*store)
 	if !ok {
 		return fn()
 	}
+	var zero T
 	s.mu.Lock()
-	e, found := s.entries[k]
-	if !found {
-		e = &entry{}
-		s.entries[k] = e
+	if e, found := s.entries[k]; found {
+		s.mu.Unlock()
+		if !e.done {
+			return zero, ErrRunning
+		}
+		value, _ := e.value.(T)
+		return value, e.err
 	}
+	e := &entry{}
+	s.entries[k] = e
 	s.mu.Unlock()
-	e.once.Do(func() { e.value, e.err = fn() })
-	value, _ := e.value.(T)
-	return value, e.err
+
+	finished := false
+	defer func() {
+		if !finished {
+			s.mu.Lock()
+			delete(s.entries, k)
+			s.mu.Unlock()
+		}
+	}()
+	value, err := fn()
+	s.mu.Lock()
+	e.value, e.err, e.done = value, err, true
+	s.mu.Unlock()
+	finished = true
+	return value, err
 }

@@ -24,6 +24,7 @@ import (
 
 	"github.com/goiridium/iridium/core/context/ctxform"
 	"github.com/goiridium/iridium/core/context/ctxrules"
+	"github.com/goiridium/iridium/core/form"
 
 	iridiumlaravel "github.com/goiridium/iridium-laravel"
 )
@@ -156,12 +157,64 @@ func TestFormKeysLaravelsMessagesByIridiumsPaths(t *testing.T) {
 	}
 }
 
-// The submitted values are read into the model by their Go paths.
+// status is a named type, which Iridium doesn't decode itself.
+type status string
+
+// reading is a model with types Iridium decodes only through readableType.
+type reading struct {
+	Status   status
+	Statuses []status
+	Level    *int8
+	At       time.Time
+	Code     code
+}
+
+// code has an UnmarshalText method.
+type code struct{ text string }
+
+func (c *code) UnmarshalText(text []byte) error {
+	if string(text) == "bad" {
+		return errors.New("not a code")
+	}
+	c.text = strings.ToUpper(string(text))
+	return nil
+}
+
+// fakeReader reads the submitted text as Iridium would for the types
+// readableType asks for, and records each read.
+func fakeReader(values url.Values, reads map[string]reflect.Type) reader {
+	return func(path string, typ reflect.Type) (any, error) {
+		reads[path] = typ
+		text := values[path]
+		switch typ {
+		case reflect.TypeFor[string]():
+			return text[0], nil
+		case reflect.TypeFor[int64]():
+			if text[0] == "refused" {
+				return nil, &form.FieldValidationError{Field: path, Messages: []string{"not a number"}}
+			}
+			return int64(len(text[0])), nil
+		case reflect.TypeFor[*string]():
+			return &text[0], nil
+		case reflect.TypeFor[*int8]():
+			n := int8(len(text[0]))
+			return &n, nil
+		case reflect.TypeFor[[]string]():
+			return text, nil
+		case reflect.TypeFor[time.Time]():
+			return time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), nil
+		}
+		return nil, errors.New("no field there")
+	}
+}
+
+// The submitted values are read into the model by their Go paths, each as
+// the type Iridium's field decodes; a value the field refuses, an empty one
+// and a path the model lacks are left out.
 func TestReadValuesFillsTheModelByPath(t *testing.T) {
-	var m order
-	readValues(reflect.ValueOf(&m).Elem(), url.Values{
+	values := url.Values{
 		"Title":                {"t"},
-		"Count":                {"7"},
+		"Count":                {"seven"},
 		"Note":                 {"remember"},
 		"Items[1].Name":        {"b"},
 		"Items[0].Name":        {"a"},
@@ -170,12 +223,88 @@ func TestReadValuesFillsTheModelByPath(t *testing.T) {
 		"Count[0]":             {"8"},
 		"Items[x].Name":        {"y"},
 		"Items[99999999].Name": {"far"},
-	})
-	if m.Title != "t" || m.Count != 7 || m.Note == nil || *m.Note != "remember" || m.Secret != "" {
+	}
+	reads := map[string]reflect.Type{}
+	m, err := readModel[order](values, fakeReader(values, reads))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Title != "t" || m.Count != 5 || m.Note == nil || *m.Note != "remember" || m.Secret != "" {
 		t.Errorf("read %+v", m)
 	}
 	if !reflect.DeepEqual(m.Items, []orderItem{{Name: "a"}, {Name: "b"}}) {
 		t.Errorf("read rows %+v", m.Items)
+	}
+	if reads["Count"] != reflect.TypeFor[int64]() || reads["Note"] != reflect.TypeFor[*string]() {
+		t.Errorf("read as %v", reads)
+	}
+	if _, read := reads["Secret"]; read {
+		t.Error("an empty value was read")
+	}
+
+	refused := url.Values{"Title": {"t"}, "Count": {"refused"}}
+	if m, err := readModel[order](refused, fakeReader(refused, map[string]reflect.Type{})); err != nil || m.Count != 0 {
+		t.Errorf("a value the field refuses: %+v, %v", m, err)
+	}
+	missing := url.Values{"Title": {"t"}}
+	failing := func(string, reflect.Type) (any, error) { return nil, errors.New("no field there") }
+	if _, err := readModel[order](missing, failing); err == nil || !strings.Contains(err.Error(), "reading Title") {
+		t.Errorf("a field Iridium can't read: %v", err)
+	}
+}
+
+// A named type is read as its kind's type and converted; a type with
+// UnmarshalText as its text; a time as a time.
+func TestReadValuesConvertsWhatIridiumDecodes(t *testing.T) {
+	values := url.Values{
+		"Status":   {"draft"},
+		"Statuses": {"draft", "live"},
+		"Level":    {"abc"},
+		"At":       {"2026-12-14"},
+		"Code":     {"ab"},
+	}
+	reads := map[string]reflect.Type{}
+	m, err := readModel[reading](values, fakeReader(values, reads))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Status != "draft" || !reflect.DeepEqual(m.Statuses, []status{"draft", "live"}) || m.Level == nil || *m.Level != 3 ||
+		!m.At.Equal(time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)) || m.Code.text != "AB" {
+		t.Errorf("read %+v", m)
+	}
+	if reads["Status"] != reflect.TypeFor[string]() || reads["Statuses"] != reflect.TypeFor[[]string]() || reads["Code"] != reflect.TypeFor[string]() {
+		t.Errorf("read as %v", reads)
+	}
+	bad := url.Values{"Code": {"bad"}}
+	if _, err := readModel[reading](bad, fakeReader(bad, map[string]reflect.Type{})); err == nil {
+		t.Error("text UnmarshalText refuses was accepted")
+	}
+}
+
+func TestReadableTypeRefusesWhatIridiumCantDecode(t *testing.T) {
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[orderItem](),
+		reflect.TypeFor[[]orderItem](),
+		reflect.TypeFor[map[string]string](),
+		reflect.TypeFor[[][]string](),
+		reflect.TypeFor[*[]string](),
+	} {
+		if as, ok := readableType(typ); ok {
+			t.Errorf("readableType(%s) = %s", typ, as)
+		}
+	}
+}
+
+// A Go path is a path in Iridium's form tree.
+func TestTreePath(t *testing.T) {
+	for goPath, want := range map[string]string{
+		"Title":            "Title",
+		"Items[1].Name":    "Items/[1]/Name",
+		"Grid[0][2].Cells": "Grid/[0]/[2]/Cells",
+	} {
+		if got := treePath(goPath); got != want {
+			t.Errorf("treePath(%q) = %q, want %q", goPath, got, want)
+		}
 	}
 }
 
@@ -187,12 +316,19 @@ func TestRestHaltsWithWhatNoFieldShowed(t *testing.T) {
 		ctx.SetFormValuesOverride(values)
 		return ctx
 	}
+	model := func(m order) func() (*order, error) {
+		return func() (*order, error) { return &m, nil }
+	}
 	v := For[order, storeOrder](Map(func(m *order, f *storeOrder) { f.Extra = m.Secret }))
-	if err := v.Rest(submit(url.Values{"Title": {"fine"}, "Secret": {"too long"}})); err == nil || !strings.Contains(err.Error(), "extra field") {
+	if err := v.rest(submit(url.Values{"Title": {"fine"}, "Secret": {"too long"}}), model(order{Title: "fine", Secret: "too long"})); err == nil || !strings.Contains(err.Error(), "extra field") {
 		t.Errorf("a message no field shows: %v", err)
 	}
-	if err := v.Rest(submit(url.Values{"Title": {"fine"}})); err != nil {
+	if err := v.rest(submit(url.Values{"Title": {"fine"}}), model(order{Title: "fine"})); err != nil {
 		t.Errorf("a valid form: %v", err)
+	}
+	stop := errors.New("no model")
+	if err := v.rest(submit(url.Values{"Title": {"x"}}), func() (*order, error) { return nil, stop }); !errors.Is(err, stop) {
+		t.Errorf("a model that can't be read: %v", err)
 	}
 }
 

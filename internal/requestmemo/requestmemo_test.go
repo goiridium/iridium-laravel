@@ -50,3 +50,32 @@ func TestDoWithoutAMemoRunsEachTime(t *testing.T) {
 		t.Errorf("fn ran %d times without a memo; want 2", runs)
 	}
 }
+
+// A call back into Do for the key being worked out gets ErrRunning instead
+// of waiting for itself; once done, the value is kept.
+func TestDoRefusesACallForTheKeyItIsWorkingOut(t *testing.T) {
+	ctx := With(context.Background())
+	var inner error
+	got, err := Do(ctx, "a", func() (int, error) {
+		_, inner = Do(ctx, "a", func() (int, error) { return 2, nil })
+		return 1, nil
+	})
+	if got != 1 || err != nil || !errors.Is(inner, ErrRunning) {
+		t.Fatalf("Do = %d, %v; the inner call = %v, want ErrRunning", got, err, inner)
+	}
+	if got, err := Do(ctx, "a", func() (int, error) { return 3, nil }); got != 1 || err != nil {
+		t.Errorf("after the run, Do = %d, %v; want the kept 1", got, err)
+	}
+}
+
+// A fn that panics leaves nothing behind: the next call runs again.
+func TestDoForgetsAPanickingRun(t *testing.T) {
+	ctx := With(context.Background())
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = Do(ctx, "a", func() (int, error) { panic("boom") })
+	}()
+	if got, err := Do(ctx, "a", func() (int, error) { return 4, nil }); got != 4 || err != nil {
+		t.Errorf("after a panic, Do = %d, %v; want a new run", got, err)
+	}
+}
