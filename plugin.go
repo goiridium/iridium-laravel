@@ -45,7 +45,7 @@ import (
 	"go.laravel.com/web"
 
 	iconfig "github.com/goiridium/iridium/config"
-	"github.com/goiridium/iridium/core/auth/user"
+	"github.com/goiridium/iridium/core/auth/sessionguard"
 	"github.com/goiridium/iridium/core/files"
 	"github.com/goiridium/iridium/core/iridium"
 	"github.com/goiridium/iridium/network/sse"
@@ -89,9 +89,9 @@ type Plugin struct {
 	gorm    func(cfg *config.Config) (gorm.Dialector, error)
 	favicon bool
 	signIn  *signIn
-	users   func() user.IUser // Users' factory for Iridium's user lookups
-	relay   bool              // RelayDatabase
-	inbox   bool              // Notifications
+	users   bool // Users
+	relay   bool // RelayDatabase
+	inbox   bool // Notifications
 
 	built  *built
 	mounts []string
@@ -131,8 +131,8 @@ func (p *Plugin) Favicon() *Plugin {
 }
 
 // WithGORM opens a GORM pool on Laravel's database when the app is built,
-// and hands it to Iridium's GORM driver (gormdriver.SetGlobalDB), for panels
-// that use gormdriver. Panels on laraveldriver need none of it: without
+// for panels that use gormdriver: the builder passes DB to their drivers,
+// gormdriver.New[T](plugin.DB()). Panels on laraveldriver need none of it: without
 // WithGORM the plugin opens no GORM pool, and DB is nil.
 //
 // The pool is GORM's own, on a connection opened with Laravel's driver
@@ -161,25 +161,31 @@ func GORMDialector(fn func(cfg *config.Config) (gorm.Dialector, error)) GORMOpti
 }
 
 // Users keeps Iridium's own sign-in and sessions, in the default Bare group,
-// for Laravel's users: Iridium's login page and its session cookie find
-// users through users, the app's auth.Users provider (auth.ModelUsers[U]{}
-// queries U's table by email), on each request's database. A user the
-// provider stops finding is signed out on their next request. identifier is
-// what the panels show for a user, such as their email address (nil for
-// AuthIdentifier). Iridium's callbacks get a *User[U], whose ID is
-// AuthIdentifier as a number.
+// for Laravel's users: it makes the app's guard (Config().Guard) a
+// sessionguard.Guard whose user.Provider finds users through users, the
+// app's auth.Users provider (auth.ModelUsers[U]{} queries U's table by
+// email), on each request's database. A user the provider stops finding is
+// signed out on their next request. identifier is what the panels show for a
+// user, such as their email address (nil for AuthIdentifier). Iridium's
+// callbacks get a *User[U], whose ID is AuthIdentifier.
+//
+// The guard rolls a user's session forward while they work, as sessionguard
+// does by default; tune it through Config().Guard.(*sessionguard.Guard)
+// (RefreshWindow, MaxLifetime, NoRefresh).
 //
 // Iridium's session isn't Laravel's: signing in to the panels doesn't sign
 // in to the app, and its sessions and keys are Iridium's own (rotating
 // APP_KEY signs everyone out of the panels). SignInWithLaravel shares one
-// sign-in instead. Don't also call user.RegisterType.
+// sign-in instead.
 func (p *Plugin) Users[U auth.Authenticatable](users auth.Users[U], identifier func(*U) string) *Plugin {
-	p.users = func() user.IUser { return &User[U]{users: users, identifier: identifier} }
+	p.users = true
+	p.cfg.Guard = sessionguard.New(provider[U]{users: users, identifier: identifier})
 	return p
 }
 
-// DB is the *gorm.DB WithGORM opened, for the app's own GORM queries. It is
-// nil without WithGORM, and before Register.
+// DB is the *gorm.DB WithGORM opened, for gormdriver panels and the app's
+// own GORM queries. It is set when the builder runs, so the builder can pass
+// it to gormdriver.New. It is nil without WithGORM, and before Register.
 func (p *Plugin) DB() *gorm.DB {
 	if p.built == nil {
 		return nil
@@ -295,7 +301,7 @@ func (p *Plugin) checkSignIn() error {
 	if p.group != Web {
 		errs = append(errs, errors.New("SignInWithLaravel needs the Web group, but InGroup set another"))
 	}
-	if p.users != nil {
+	if p.users {
 		errs = append(errs, errors.New("Users keeps Iridium's own sign-in, which SignInWithLaravel replaces: use one of them"))
 	}
 	if p.signIn.appLogin && p.signIn.nameAsLogin {

@@ -91,7 +91,7 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 		case nil:
 			fmt.Fprint(w, "iridium: guest")
 		case *iridiumlaravel.User[User]:
-			fmt.Fprintf(w, "iridium: user %d %s", u.GetID(), u.Model.Email)
+			fmt.Fprintf(w, "iridium: user %s %s", u.GetID(), u.Model.Email)
 		default:
 			fmt.Fprintf(w, "iridium: unexpected %T (found %t)", u, ok)
 		}

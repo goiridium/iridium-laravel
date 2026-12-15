@@ -21,8 +21,8 @@ import (
 	"go.laravel.com/web"
 
 	iconfig "github.com/goiridium/iridium/config"
+	"github.com/goiridium/iridium/core/auth/guard"
 	"github.com/goiridium/iridium/core/auth/user"
-	"github.com/goiridium/iridium/core/context/ctxkeys"
 )
 
 // SignInWithLaravel signs users in to the panels with Laravel's session:
@@ -46,8 +46,7 @@ import (
 //
 // The panels' user is the model itself when *U implements user.IUser, so
 // ctx.UserAs[*models.User]() works in Iridium's callbacks. Otherwise it is a
-// *User[U], whose ID is AuthIdentifier as a number: Iridium's user IDs are
-// numbers.
+// *User[U], whose ID is AuthIdentifier.
 func (p *Plugin) SignInWithLaravel[U auth.Authenticatable](opts ...SignInOption) *Plugin {
 	s := &signIn{users: laravelUsers[U]{}, limit: rate.PerMinute(5), userType: reflect.TypeFor[U]()}
 	for _, opt := range opts {
@@ -220,8 +219,8 @@ func (s *signIn) allows(ctx context.Context, u account) (ok bool) {
 	return false
 }
 
-// resolve is Iridium's UserResolver: the request's Laravel user, if the
-// panels admit them.
+// resolve is the guard's User: the request's Laravel user, if the panels
+// admit them.
 func (s *signIn) resolve(r *http.Request) (user.IUser, error) {
 	u, err := s.users.current(r.Context())
 	if err != nil {
@@ -233,10 +232,11 @@ func (s *signIn) resolve(r *http.Request) (user.IUser, error) {
 	return u.iridium()
 }
 
-// loginURL is Iridium's LoginURL: the sign-in page of the request's panel,
-// or with UseAppLogin the bounce to the app's login, returning to `to`.
-func (s *signIn) loginURL(r *http.Request, to string) string {
-	at := s.panelPath(r) + "/login"
+// loginURL is the guard's LoginURL: the sign-in page of the panel at
+// panelPath, or with UseAppLogin the bounce to the app's login, returning to
+// `to`.
+func (s *signIn) loginURL(panelPath, to string) string {
+	at := strings.TrimRight(panelPath, "/") + "/login"
 	if s.appLogin {
 		at = bouncePath
 	}
@@ -246,11 +246,11 @@ func (s *signIn) loginURL(r *http.Request, to string) string {
 	return at + "?" + url.Values{"to": {to}}.Encode()
 }
 
-// logoutURL is Iridium's LogoutURL: a short-lived signed link to the logout
-// route, bound to the user's ID. A request without a signed-in user, or a
-// link that can't be made, goes back to the panel.
-func (s *signIn) logoutURL(r *http.Request) (link string) {
-	panel := s.panelPath(r)
+// logoutURL is where the guard's Logout sends the browser: a short-lived
+// signed link to the logout route, bound to the user's ID, which ends the
+// Laravel session. A request without a signed-in user, or a link that can't
+// be made, goes back to the panel at panel.
+func (s *signIn) logoutURL(r *http.Request, panel string) (link string) {
 	id := auth.ID(r.Context())
 	if id == "" {
 		return panel
@@ -269,14 +269,7 @@ func (s *signIn) logoutURL(r *http.Request) (link string) {
 	return link
 }
 
-// panelPath is the path of the panel serving r, or of the first panel.
-func (s *signIn) panelPath(r *http.Request) string {
-	if p, ok := r.Context().Value(ctxkeys.PanelPath).(string); ok && p != "" {
-		return p
-	}
-	return s.firstPanel()
-}
-
+// firstPanel is the path of the app's first panel.
 func (s *signIn) firstPanel() string {
 	if len(s.panels) == 0 {
 		return "/"
@@ -306,18 +299,42 @@ func (s *signIn) target(to, fallback string) string {
 	return fallback
 }
 
-// install sets Iridium's sign-in hooks on cfg. They apply the signIn of the
-// registration whose mount serves each request, and s for any other.
-func (s *signIn) install(cfg *iconfig.IridiumConfig) {
-	settings := func(r *http.Request) *signIn {
-		if found, ok := r.Context().Value(signInKey{}).(*signIn); ok {
-			return found
-		}
-		return s
+// laravelGuard is the app's guard.Guard under SignInWithLaravel: Laravel's
+// session says who the user is. It applies the signIn of the registration
+// whose mount serves each request (carry), and fallback's for any other.
+type laravelGuard struct{ fallback *signIn }
+
+var _ guard.Guard = laravelGuard{}
+
+// settings is the signIn of the registration serving r.
+func (g laravelGuard) settings(r *http.Request) *signIn {
+	if found, ok := r.Context().Value(signInKey{}).(*signIn); ok {
+		return found
 	}
-	cfg.UserResolver = func(r *http.Request) (user.IUser, error) { return settings(r).resolve(r) }
-	cfg.LoginURL = func(r *http.Request, to string) string { return settings(r).loginURL(r, to) }
-	cfg.LogoutURL = func(r *http.Request) string { return settings(r).logoutURL(r) }
+	return g.fallback
+}
+
+// User is the request's Laravel user, if the panels admit them.
+func (g laravelGuard) User(r *http.Request) (user.IUser, error) {
+	return g.settings(r).resolve(r)
+}
+
+// LoginURL is the panel's sign-in page, or with UseAppLogin the bounce to
+// the app's login, returning to returnTo.
+func (g laravelGuard) LoginURL(r *http.Request, panelPath, returnTo string) string {
+	return g.settings(r).loginURL(panelPath, returnTo)
+}
+
+// Logout leaves the session alone and sends the browser to the signed link
+// that ends it (see logoutURL): Laravel's session ends in Laravel's own
+// route, which runs the web group's session middleware.
+func (g laravelGuard) Logout(_ http.ResponseWriter, r *http.Request, panelPath string) (string, error) {
+	return g.settings(r).logoutURL(r, panelPath), nil
+}
+
+// install makes s's guard the app's.
+func (s *signIn) install(cfg *iconfig.IridiumConfig) {
+	cfg.Guard = laravelGuard{fallback: s}
 }
 
 // carry is the mounts' middleware that hands Iridium's hooks this signIn.

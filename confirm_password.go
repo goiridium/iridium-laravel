@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"strconv"
 
 	"go.laravel.com/hash"
 	"go.laravel.com/rate"
@@ -77,14 +76,18 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 	if !ok || user.IsNil(found) {
 		return rules.NewValidationError(wrongPassword)
 	}
-	key := "iridium-confirm-password:" + strconv.FormatUint(uint64(found.GetID()), 10)
+	withPassword, ok := found.(user.WithPassword)
+	if !ok {
+		return rules.NewValidationError(wrongPassword)
+	}
+	key := "iridium-confirm-password:" + found.GetID()
 	if _, err := rate.Check(r.Context(), key, confirmLimit); err != nil {
 		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 			return rules.NewValidationError(fmt.Sprintf(tooManyConfirmTries, int(math.Ceil(tooMany.RetryAfter.Seconds()))))
 		}
 		return failed("couldn't read the user's wrong passwords", err)
 	}
-	if !hash.Check(password, found.GetPasswordHash()) {
+	if !hash.Check(password, withPassword.GetPasswordHash()) {
 		if err := rate.Hit(r.Context(), key, confirmLimit); err != nil {
 			slog.ErrorContext(r.Context(), "iridium: ConfirmPassword couldn't count a wrong password", "error", err)
 		}

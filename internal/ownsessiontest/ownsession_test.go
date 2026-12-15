@@ -94,7 +94,7 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 	mux.HandleFunc("GET /admin/_test/user", func(w http.ResponseWriter, r *http.Request) {
 		ctx := ctxbase.NewContext(r, w)
 		if u, ok := ctx.UserAs[*iridiumlaravel.User[User]](); ok {
-			fmt.Fprintf(w, "iridium: user %d %s %s", u.GetID(), u.GetIdentifier(), u.Model.Name)
+			fmt.Fprintf(w, "iridium: user %s %s %s", u.GetID(), u.GetIdentifier(), u.Model.Name)
 			return
 		}
 		fmt.Fprint(w, "iridium: guest")
