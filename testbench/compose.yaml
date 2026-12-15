@@ -1,0 +1,50 @@
+# The plugin's test bench: a Postgres for laraveldriver's suites, and a Linux
+# container that runs every check against it (scripts/check-all.sh).
+#
+#   docker compose -f testbench/compose.yaml run --rm bench   # everything, in Docker
+#   docker compose -f testbench/compose.yaml up -d postgres   # Postgres alone, for
+#   LARAVELDRIVER_POSTGRES_URL='postgres://iridium:secret@127.0.0.1:5433/iridium_test?sslmode=disable' scripts/check-all.sh
+#   docker compose -f testbench/compose.yaml down             # stop it
+#
+# Postgres keeps nothing between runs. The bench keeps Go's module and build
+# caches in volumes, so later runs start faster.
+name: iridium-laravel-testbench
+
+services:
+  postgres:
+    # As CI's service container.
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: iridium
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: iridium_test
+    ports:
+      - 127.0.0.1:5433:5432
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -U iridium -d iridium_test
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  bench:
+    build: .
+    profiles: [bench]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    working_dir: /src
+    volumes:
+      - ..:/src
+      - gomod:/go/pkg/mod
+      - gocache:/root/.cache/go-build
+    environment:
+      LARAVELDRIVER_POSTGRES_URL: postgres://iridium:secret@postgres:5432/iridium_test?sslmode=disable
+      # A worktree's .git points outside the mount.
+      GOFLAGS: -buildvcs=false
+    command: scripts/check-all.sh
+
+volumes:
+  gomod:
+  gocache:

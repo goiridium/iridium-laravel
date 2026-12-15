@@ -19,9 +19,11 @@
 #   (cd demo && go build -o app .) && scripts/check-serve.sh
 #
 # It serves on PORT (8419 by default), so a demo server already running on
-# its usual port can stay up.
+# its usual port can stay up. APP names another binary of the demo to check
+# than demo/app, as scripts/check-all.sh does.
 set -euo pipefail
 cd "$(dirname "$0")/../demo"
+app=${APP:-./app}
 port=${PORT:-8419}
 base="http://127.0.0.1:$port"
 failed=0
@@ -31,7 +33,7 @@ now() { python3 -c 'import time; print(time.time())'; }
 elapsed() { python3 -c "import sys; print(f'{float(sys.argv[2]) - float(sys.argv[1]):.1f}')" "$1" "$2"; }
 
 echo "1. ./app list"
-if out=$(./app list 2>&1); then
+if out=$("$app" list 2>&1); then
 	pass "./app list succeeded"
 else
 	fail "./app list failed:"$'\n'"$out"
@@ -44,7 +46,7 @@ fi
 
 echo "2. serving on $port"
 log=$(mktemp)
-SERVER_PORT=$port ./app serve >"$log" 2>&1 &
+SERVER_PORT=$port "$app" serve >"$log" 2>&1 &
 server=$!
 stream=""
 trap 'kill $server ${stream:-} 2>/dev/null || true; rm -f "$log"' EXIT

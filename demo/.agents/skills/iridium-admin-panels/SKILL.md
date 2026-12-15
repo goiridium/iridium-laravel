@@ -11,7 +11,7 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 - `bootstrap/app.go` lists the plugin in `Options.Packages`: `var admin = iridiumlaravel.New(panels.NewAdminApp).SignInWithLaravel[models.User]()`. Its options chain there: `RelayDatabase()`, `Notifications()`, `InGroup(iridiumlaravel.Web)` (the default) or `Bare`, `Without(...)` for Laravel middleware the panels skip, `Favicon()`.
 - `iridium/panels/` holds `NewAdminApp`, the app the plugin serves, and `NewAdminPanel`, the panel at `/admin`.
-- `iridium/resources/<model>_resource/` is one package per resource. `laravel iridium:make-resource Post` writes one and adds it to the panel; `go generate` then writes `resource_iridium.go`, the typed helpers (`Table`, `Form`, `TextColumn("Title")`): never edit that file, and run `go generate` again after changing the model's fields.
+- `iridium/resources/<model>_resource/` is one package per resource. `laravel iridium:make-resource Post` writes one, with a column, a form field and a view field for each of the model's fields it can show, and adds it to the panel; `go generate` then writes `resource_iridium.go`, the typed helpers (`Table`, `Form`, `TextColumn("Title")`): never edit that file, and run `go generate` again after changing the model's fields.
 - `urls.Route(ctx, "iridium.admin")` links to the panel at `/admin`.
 
 ## Data

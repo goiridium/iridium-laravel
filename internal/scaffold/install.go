@@ -279,6 +279,8 @@ const adminPanelTemplate = `package panels
 import (
 	"net/http"
 
+	"github.com/goiridium/iridium-icons/icon/icons"
+	"github.com/goiridium/iridium/core/context/ctxpanel"
 	"github.com/goiridium/iridium/core/page/example"
 	"github.com/goiridium/iridium/core/panel"
 	"github.com/goiridium/iridium/network/middleware"
@@ -312,6 +314,14 @@ func NewAdminPanel(mux *http.ServeMux) *panel.Panel {
 	// Users, RequireUserAccount also renews a signed-in user's session
 	// while they work (sessionguard's Refresh).
 	p.AuthMiddleware(middleware.RequireUserAccount)
+
+	// The user menu logs out: Iridium clears its own cookies, and under
+	// SignInWithLaravel sends the browser on to end the Laravel session too.
+	p.UserMenu(panel.NewUserMenu().
+		Actions(
+			panel.NewMenuAction("logout").Label("Log out").Icon(icons.LogOut).
+				Callback(func(ctx *ctxpanel.PanelMenu) error { return ctx.LogoutUser() }),
+		))
 
 	return p
 }

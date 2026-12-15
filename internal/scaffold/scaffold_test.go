@@ -109,6 +109,9 @@ func TestInstallAddsThePanelsToAnApp(t *testing.T) {
 	for _, rel := range []string{"iridium/panels/app.go", "iridium/panels/admin_panel.go", "bootstrap/app.go"} {
 		parses(t, p, rel)
 	}
+	if panel := read(t, p, "iridium/panels/admin_panel.go"); !strings.Contains(panel, "ctx.LogoutUser()") {
+		t.Errorf("the admin panel has no way to log out:\n%s", panel)
+	}
 	wired := read(t, p, "bootstrap/app.go")
 	for _, want := range []string{
 		"\t\tPackages: []laravel.Package{admin},\n\t}\n",
@@ -254,7 +257,7 @@ func TestInstallLeavesWiringItCantDoToYou(t *testing.T) {
 func TestMakeResourceAddsAResourceToThePanel(t *testing.T) {
 	p, out := newApp(t, map[string]string{
 		"models/user.go":      laravelUser,
-		"models/blog_post.go": "package models\n\ntype BlogPost struct {\n\tID    int64\n\tTitle string\n}\n",
+		"models/blog_post.go": "package models\n\nimport \"time\"\n\ntype BlogPost struct {\n\tID       int64\n\tAuthorID int64\n\tTitle    string\n\tDraft    bool\n\tAPIToken string\n\tTags     []string\n\tAuthor   *User\n\tPostedAt time.Time\n\thidden   string\n}\n",
 		"bootstrap/app.go":    bootstrapApp,
 	})
 	if err := p.Install(); err != nil {
@@ -270,6 +273,14 @@ func TestMakeResourceAddsAResourceToThePanel(t *testing.T) {
 		"//go:generate go run github.com/goiridium/iridium/cmd/alias -type=BlogPost -source=models/blog_post.go\npackage blog_post_resource\n",
 		`return Resource("Blog Post").`,
 		"func ListTable() *BlogPostTable {",
+		// The fields it can show, in order; secrets, slices, relations and
+		// unexported fields are left out, and keys and times aren't edited.
+		"Columns(\n\t\t\tTextColumn(\"ID\"),\n\t\t\tTextColumn(\"AuthorID\"),\n\t\t\tTextColumn(\"Title\"),\n\t\t\tTextColumn(\"Draft\"),\n\t\t\tTextColumn(\"PostedAt\"),\n\t\t)",
+		"Schema(\n\t\t\tFormInput(\"Title\"),\n\t\t\tFormSwitch(\"Draft\"),\n\t\t)",
+		"Schema(\n\t\t\tDisplayText(\"ID\"),",
+		// Saving goes on to another page.
+		"create := CreatePage(RecordForm().AfterAction(redirect(",
+		"edit := EditPage(RecordForm().AfterAction(redirect(",
 	} {
 		if !strings.Contains(resource, want) {
 			t.Errorf("resource.go lacks %q:\n%s", want, resource)

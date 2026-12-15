@@ -15,7 +15,7 @@ laravel iridium:make-resource Post
 laravel serve   # then open /admin
 ```
 
-`install` writes an admin panel at `/admin` (`iridium/panels`), lists the plugin in `bootstrap/app.go` by editing its
+`install` writes an admin panel at `/admin` (`iridium/panels`) with a user menu to log out, lists the plugin in `bootstrap/app.go` by editing its
 syntax tree, and adds the `iridium-admin-panels` agent skill to `.agents/skills/` and `AGENTS.md`. When `models.User`
 is a Laravel user (it has `auth.Authenticatable`'s methods), the panels sign users in with Laravel's session. It keeps
 files that are there; `--force` writes them again. After upgrading the plugin, `laravel iridium:install --skill`
@@ -23,7 +23,10 @@ writes the skill again and changes nothing else.
 
 `iridium:make-resource Post` writes `iridium/resources/post_resource` (a table, forms and pages on
 [`laraveldriver`](#models)), adds it to the admin panel's items, and runs `go generate` for the typed helpers Iridium's
-alias generator writes (`--no-generate` leaves that to you).
+alias generator writes (`--no-generate` leaves that to you). The table, forms and view page start with the model's
+fields: strings and numbers as inputs, bools as switches, and times, keys and pointers shown but not edited. It leaves
+out fields named like secrets (`Password`, `Token`, `Secret`), `json:"-"` fields, slices and relations. Saving a new
+record goes back to the table, and saving an edit to the record's page.
 
 By hand, the plugin is a package in `bootstrap/app.go`:
 
@@ -281,6 +284,16 @@ the built demo binary and checks what package tests can't: startup notices, a lo
 stopping with a stream open. Setting `LARAVELDRIVER_POSTGRES_URL` (such as
 `postgres://postgres@localhost:5432/postgres`) also runs the driver's suites on Postgres; they create and drop
 databases of their own there. `internal/scaffold`'s tests build an application the commands installed into.
+
+`scripts/check-all.sh` runs all of them as CI does, leaving the demo's `.env`, database and binary alone. The test
+bench in [`testbench/`](testbench/compose.yaml) runs it in Docker with a Postgres of its own, so nothing is skipped:
+
+```sh
+docker compose -f testbench/compose.yaml run --rm bench
+```
+
+`docker compose -f testbench/compose.yaml up -d postgres` starts the Postgres alone, at
+`postgres://iridium:secret@127.0.0.1:5433/iridium_test?sslmode=disable`, for `LARAVELDRIVER_POSTGRES_URL`.
 
 ## Iridium core changes
 
