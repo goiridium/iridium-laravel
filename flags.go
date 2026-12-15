@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/feature"
 
@@ -42,18 +41,18 @@ func Active[V any](ctx ctxbase.CustomContext, flag *feature.Flag[feature.Global,
 //	page.Authorize(iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports))
 //
 // A flag that is off answers 404, as though the page weren't there. A flag
-// that can't be read refuses with 403, and Laravel reports its error.
-func Feature[C ctxbase.CustomContext, V any](flag *feature.Flag[feature.Global, V]) func(C) iauth.Response {
-	return func(ctx C) iauth.Response {
+// that can't be read is the check's error: Iridium fails the request with
+// it, and never allows it.
+func Feature[C ctxbase.CustomContext, V any](flag *feature.Flag[feature.Global, V]) func(C) (iauth.Response, error) {
+	return func(ctx C) (iauth.Response, error) {
 		on, err := Active(ctx, flag)
 		switch {
 		case err != nil:
-			laravel.Report(ctx.GetRequest().Context(), err)
-			return iauth.Deny("")
+			return iauth.Deny(""), err
 		case !on:
-			return iauth.DenyAsNotFound()
+			return iauth.DenyAsNotFound(), nil
 		}
-		return iauth.Allow()
+		return iauth.Allow(), nil
 	}
 }
 

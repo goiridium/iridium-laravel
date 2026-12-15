@@ -141,8 +141,9 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumA
 		ctx := ctxbase.NewContext(r, w)
 		on, err := iridiumlaravel.Active(&ctx, exports)
 		_, unknownErr := iridiumlaravel.Active(&ctx, unknown)
-		gate := iridiumlaravel.Feature[*ctxbase.Context](exports)(&ctx)
-		fmt.Fprintf(w, "exports %t (fails %t), gate %t %d, unknown fails %t", on, err != nil, gate.Allowed, gate.Status, unknownErr != nil)
+		gate, gateErr := iridiumlaravel.Feature[*ctxbase.Context](exports)(&ctx)
+		_, unknownGateErr := iridiumlaravel.Feature[*ctxbase.Context](unknown)(&ctx)
+		fmt.Fprintf(w, "exports %t (fails %t), gate %t %d (fails %t), unknown fails %t %t", on, err != nil, gate.Allowed, gate.Status, gateErr != nil, unknownErr != nil, unknownGateErr != nil)
 	})
 	computed := 0
 	mux.HandleFunc("GET /admin/_test/cached", func(w http.ResponseWriter, r *http.Request) {
@@ -467,10 +468,10 @@ func TestFlagsAndTheCacheServeIridiumsCallbacks(t *testing.T) {
 	browser := client.NewBrowser().ActingAs(&ada)
 
 	exportsOn.set(false)
-	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports false (fails false), gate false 404, unknown fails true")
+	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports false (fails false), gate false 404 (fails false), unknown fails true true")
 	exportsOn.set(true)
 	feature.Forget(client.Context(), exports)
-	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports true (fails false), gate true 0, unknown fails true")
+	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports true (fails false), gate true 0 (fails false), unknown fails true true")
 
 	browser.Get("/admin/_test/cached").AssertOK().AssertSee("answer 41 (fails false)")
 	browser.Get("/admin/_test/cached").AssertOK().AssertSee("answer 41 (fails false)")

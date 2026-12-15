@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"reflect"
 
@@ -26,10 +25,15 @@ import (
 // A denial keeps its message and status: auth.Deny is answered with 403 and
 // its message, auth.DenyAsNotFound with 404 (and leaves a page out of the
 // navigation), auth.DenyWithStatus with its status. An ability's other
-// errors, and its panics, refuse with 403, and are logged.
+// errors, and its panics, are the error, with a denial: Iridium fails the
+// request with it, and never allows it.
 //
-//	if iridiumlaravel.Allows(ctx, policies.PublishPost(post)).Allowed { ... }
-func Allows[U any, A ~func(context.Context, *U) error](ctx ctxbase.CustomContext, ability A) iauth.Response {
+//	answer, err := iridiumlaravel.Allows(ctx, policies.PublishPost(post))
+//	if err != nil {
+//		return err
+//	}
+//	if answer.Allowed { ... }
+func Allows[U any, A ~func(context.Context, *U) error](ctx ctxbase.CustomContext, ability A) (iauth.Response, error) {
 	return check(ctx, func() A { return ability })
 }
 
@@ -39,8 +43,8 @@ func Allows[U any, A ~func(context.Context, *U) error](ctx ctxbase.CustomContext
 //	table.HeaderActions(export.Authorize(iridiumlaravel.For[*ctxtable.Table[models.Post]](policies.ExportPosts())))
 //
 // Page is For on a page's context, the most common case.
-func For[C ctxbase.CustomContext, U any, A ~func(context.Context, *U) error](ability A) func(C) iauth.Response {
-	return func(ctx C) iauth.Response { return Allows(ctx, ability) }
+func For[C ctxbase.CustomContext, U any, A ~func(context.Context, *U) error](ability A) func(C) (iauth.Response, error) {
+	return func(ctx C) (iauth.Response, error) { return Allows(ctx, ability) }
 }
 
 // Page is the Authorize of a page, a resource or a navigation group that
@@ -48,7 +52,7 @@ func For[C ctxbase.CustomContext, U any, A ~func(context.Context, *U) error](abi
 // create ability:
 //
 //	resource.Authorize(iridiumlaravel.Page(policies.ViewAnyPost()))
-func Page[U any, A ~func(context.Context, *U) error](ability A) func(*ctxpanel.PanelPage) iauth.Response {
+func Page[U any, A ~func(context.Context, *U) error](ability A) func(*ctxpanel.PanelPage) (iauth.Response, error) {
 	return For[*ctxpanel.PanelPage](ability)
 }
 
@@ -59,11 +63,11 @@ func Page[U any, A ~func(context.Context, *U) error](ability A) func(*ctxpanel.P
 //	edit.Authorize(iridiumlaravel.Record(policies.UpdatePost))
 //
 // A page without its record is refused as not found.
-func Record[T core.Model, U any, A ~func(context.Context, *U) error](ability func(*T) A) func(*ctxpanel.PanelPageRecord[T]) iauth.Response {
-	return func(ctx *ctxpanel.PanelPageRecord[T]) iauth.Response {
+func Record[T core.Model, U any, A ~func(context.Context, *U) error](ability func(*T) A) func(*ctxpanel.PanelPageRecord[T]) (iauth.Response, error) {
+	return func(ctx *ctxpanel.PanelPageRecord[T]) (iauth.Response, error) {
 		model, ok := ctx.GetModel()
 		if !ok {
-			return iauth.DenyAsNotFound()
+			return iauth.DenyAsNotFound(), nil
 		}
 		return check(ctx, func() A { return ability(model) })
 	}
@@ -76,10 +80,10 @@ func Record[T core.Model, U any, A ~func(context.Context, *U) error](ability fun
 // a query a row.
 //
 //	RowAction("Delete").Authorize(iridiumlaravel.Row(policies.DeletePost))
-func Row[T core.Model, U any, A ~func(context.Context, *U) error](ability func(*T) A) func(*ctxtable.TableRowAction[T]) iauth.Response {
-	return func(ctx *ctxtable.TableRowAction[T]) iauth.Response {
+func Row[T core.Model, U any, A ~func(context.Context, *U) error](ability func(*T) A) func(*ctxtable.TableRowAction[T]) (iauth.Response, error) {
+	return func(ctx *ctxtable.TableRowAction[T]) (iauth.Response, error) {
 		if ctx.Model == nil {
-			return iauth.DenyAsNotFound()
+			return iauth.DenyAsNotFound(), nil
 		}
 		return check(ctx, func() A { return ability(ctx.Model) })
 	}
@@ -91,30 +95,29 @@ func Row[T core.Model, U any, A ~func(context.Context, *U) error](ability func(*
 // with a record the ability refuses, with that record's denial.
 //
 //	BulkAction("Delete").Authorize(iridiumlaravel.Bulk(policies.DeletePost))
-func Bulk[T core.Model, U any, A ~func(context.Context, *U) error](ability func(*T) A) func(*ctxtable.TableBulkAction[T]) iauth.Response {
-	return func(ctx *ctxtable.TableBulkAction[T]) iauth.Response {
+func Bulk[T core.Model, U any, A ~func(context.Context, *U) error](ability func(*T) A) func(*ctxtable.TableBulkAction[T]) (iauth.Response, error) {
+	return func(ctx *ctxtable.TableBulkAction[T]) (iauth.Response, error) {
 		if len(ctx.Models) == 0 {
-			return iauth.Deny("")
+			return iauth.Deny(""), nil
 		}
 		for i := range ctx.Models {
 			model := &ctx.Models[i]
-			if answer := check(ctx, func() A { return ability(model) }); !answer.Allowed {
-				return answer
+			if answer, err := check(ctx, func() A { return ability(model) }); err != nil || !answer.Allowed {
+				return answer, err
 			}
 		}
-		return iauth.Allow()
+		return iauth.Allow(), nil
 	}
 }
 
 // check runs the ability made by ability (a policy's function, which can
-// panic too) for the panels' user of ctx's request.
-func check[U any, A ~func(context.Context, *U) error](ctx ctxbase.CustomContext, ability func() A) (answer iauth.Response) {
+// panic too) for the panels' user of ctx's request. An error, or a panic, is
+// returned with a denial.
+func check[U any, A ~func(context.Context, *U) error](ctx ctxbase.CustomContext, ability func() A) (answer iauth.Response, err error) {
 	r := ctx.GetRequest()
 	defer func() {
 		if p := recover(); p != nil {
-			slog.ErrorContext(r.Context(), "iridium: a Laravel ability panicked, so the request is refused",
-				"panic", p, "path", r.URL.Path)
-			answer = iauth.Deny("")
+			answer, err = iauth.Deny(""), fmt.Errorf("iridium: a Laravel ability panicked: %v", p)
 		}
 	}()
 	u, err := userOf[U](ctx)
@@ -122,14 +125,12 @@ func check[U any, A ~func(context.Context, *U) error](ctx ctxbase.CustomContext,
 		err = auth.AuthorizeFor(r.Context(), u, ability())
 	}
 	if err == nil {
-		return iauth.Allow()
+		return iauth.Allow(), nil
 	}
 	if denial, ok := errors.AsType[*auth.Denial](err); ok {
-		return denied(denial)
+		return denied(denial), nil
 	}
-	slog.ErrorContext(r.Context(), "iridium: a Laravel ability failed, so the request is refused",
-		"error", err, "path", r.URL.Path)
-	return iauth.Deny("")
+	return iauth.Deny(""), fmt.Errorf("iridium: checking a Laravel ability: %w", err)
 }
 
 // denied is Iridium's denial for Laravel's: its message, and its status.
