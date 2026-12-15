@@ -2,7 +2,7 @@ package laravelfiles
 
 import (
 	"context"
-	"log/slog"
+	"fmt"
 	"net/http"
 	"path"
 	"sync/atomic"
@@ -73,14 +73,14 @@ func (d *Driver) URL(ctx context.Context, dir, id string) (string, error) {
 		}
 	case config.S3Disk:
 		switch {
-		case iconfig.Config.CSPMode:
+		case iconfig.From(ctx).CSPMode:
 		case c.URL != "":
 			return disk.URL(ctx, p)
 		default:
 			return disk.TemporaryURL(ctx, p, time.Until(until))
 		}
 	case config.CloudDisk, config.ReadThroughDisk:
-		if !iconfig.Config.CSPMode {
+		if !iconfig.From(ctx).CSPMode {
 			return disk.TemporaryURL(ctx, p, time.Until(until))
 		}
 	}
@@ -91,32 +91,32 @@ func (d *Driver) URL(ctx context.Context, dir, id string) (string, error) {
 // stored by d in dir:
 //
 //	ImageColumn("Image").StateFn(laravelfiles.ColumnURL[models.Post](images, "posts"))
-func ColumnURL[T core.Model](d *Driver, dir string) func(value string, ctx *ctxdriver.TableCell[T]) string {
-	return func(value string, ctx *ctxdriver.TableCell[T]) string {
+//
+// A file it can't link fails the request, as a callback's error does.
+func ColumnURL[T core.Model](d *Driver, dir string) func(value string, ctx *ctxdriver.TableCell[T]) (string, error) {
+	return func(value string, ctx *ctxdriver.TableCell[T]) (string, error) {
 		return d.shown(ctx.GetRequest(), dir, value)
 	}
 }
 
 // DisplayURL is a DisplayImage's URLFn showing the file a field holds,
-// stored by d in dir.
-func DisplayURL[T core.Model](d *Driver, dir string) func(value string, ctx *ctxform.Field[T]) string {
-	return func(value string, ctx *ctxform.Field[T]) string {
+// stored by d in dir. A file it can't link fails the request.
+func DisplayURL[T core.Model](d *Driver, dir string) func(value string, ctx *ctxform.Field[T]) (string, error) {
+	return func(value string, ctx *ctxform.Field[T]) (string, error) {
 		return d.shown(ctx.GetRequest(), dir, value)
 	}
 }
 
-// shown is URL for a page: nothing for an empty value, and nothing, logged,
-// when the file can't be linked.
-func (d *Driver) shown(r *http.Request, dir, id string) string {
+// shown is URL for a page: nothing for an empty value.
+func (d *Driver) shown(r *http.Request, dir, id string) (string, error) {
 	if id == "" || r == nil {
-		return ""
+		return "", nil
 	}
 	link, err := d.URL(r.Context(), dir, id)
 	if err != nil {
-		slog.WarnContext(r.Context(), "iridium: linking a stored file", "disk", d.disk, "path", Path(dir, id), "error", err)
-		return ""
+		return "", fmt.Errorf("laravelfiles: linking %s on disk %q: %w", Path(dir, id), d.disk, err)
 	}
-	return link
+	return link, nil
 }
 
 // Serve is the plugin's file route: it streams a file this package stored on

@@ -40,17 +40,15 @@ const TempPrefix = "iridium-uploads"
 
 // Driver is an Iridium upload driver (files.FilePondDriver) over a Laravel
 // disk. Build one with Disk.
+//
+// Iridium passes each method the request's context (the job's, outside a
+// request): Laravel finds its disks through it.
 type Driver struct {
 	disk string
 	temp string
-	ctx  context.Context
 }
 
-var (
-	_ files.FilePondDriver = (*Driver)(nil)
-	_ files.ContextBinder  = (*Driver)(nil)
-	_ files.FileStater     = (*Driver)(nil)
-)
+var _ files.FilePondDriver = (*Driver)(nil)
 
 // drivers are the disks Disk was given, for Serve and Sweep.
 var drivers sync.Map // disk name → temp disk name
@@ -78,21 +76,6 @@ func (d *Driver) register() { drivers.Store(d.disk+"\x00"+d.temp, d) }
 
 // Name is the Laravel disk d stores files on.
 func (d *Driver) Name() string { return d.disk }
-
-// WithContext returns d bound to ctx, the request's: Laravel finds its disks
-// through it. Iridium binds each request's.
-func (d *Driver) WithContext(ctx context.Context) files.FilePondDriver {
-	out := *d
-	out.ctx = ctx
-	return &out
-}
-
-func (d *Driver) context() context.Context {
-	if d.ctx == nil {
-		return context.Background()
-	}
-	return d.ctx
-}
 
 func (d *Driver) target() *storage.Disk  { return storage.Use(d.disk) }
 func (d *Driver) waiting() *storage.Disk { return storage.Use(d.temp) }
@@ -150,26 +133,21 @@ func tempDir(dir string) string { return path.Join(TempPrefix, strings.Trim(dir,
 
 func draftDir(dir, owner string) string { return path.Join(tempDir(dir), ".drafts", owner) }
 
-func (d *Driver) Process(uploads []*files.FileMetadata, tmpDirectory string) (string, error) {
-	if err := checkDir(tmpDirectory); err != nil {
-		return "", err
-	}
-	return d.store(uploads, tempDir(tmpDirectory))
-}
-
-func (d *Driver) ProcessForOwner(uploads []*files.FileMetadata, tmpDirectory, owner string) (string, error) {
+// Process stores one upload in owner's namespace under tmpDirectory on the
+// temp disk.
+func (d *Driver) Process(ctx context.Context, uploads []*files.FileMetadata, tmpDirectory, owner string) (string, error) {
 	if err := checkDir(tmpDirectory); err != nil {
 		return "", err
 	}
 	if err := checkOwner(owner); err != nil {
 		return "", err
 	}
-	return d.store(uploads, draftDir(tmpDirectory, owner))
+	return d.store(ctx, uploads, draftDir(tmpDirectory, owner))
 }
 
 // store writes the one upload of a FilePond request under dir on the temp
 // disk.
-func (d *Driver) store(uploads []*files.FileMetadata, dir string) (string, error) {
+func (d *Driver) store(ctx context.Context, uploads []*files.FileMetadata, dir string) (string, error) {
 	if len(uploads) != 1 || uploads[0] == nil || uploads[0].FileHeader == nil {
 		return "", errors.New("laravelfiles: expected one uploaded file")
 	}
@@ -182,65 +160,49 @@ func (d *Driver) store(uploads []*files.FileMetadata, dir string) (string, error
 		return "", err
 	}
 	defer body.Close()
-	if err := d.waiting().WriteStream(d.context(), path.Join(dir, id), body); err != nil {
+	if err := d.waiting().WriteStream(ctx, path.Join(dir, id), body); err != nil {
 		return "", fmt.Errorf("laravelfiles: storing an upload on disk %q: %w", d.temp, err)
 	}
 	return id, nil
 }
 
-func (d *Driver) MoveProcessed(id, dir string) error {
-	return d.promote(id, dir, tempDir(dir))
-}
-
-func (d *Driver) MoveProcessedForOwner(id, dir, owner string) error {
+// MoveProcessed moves the waiting upload id from owner's namespace to dir on
+// the disk. It returns files.ErrAlreadyStored when dir holds it already.
+func (d *Driver) MoveProcessed(ctx context.Context, id, dir, owner string) error {
 	if err := checkOwner(owner); err != nil {
 		return err
 	}
-	return d.promote(id, dir, draftDir(dir, owner))
-}
-
-// promote moves the waiting upload id from from on the temp disk to dir on
-// the disk.
-func (d *Driver) promote(id, dir, from string) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
 	if err := checkDir(dir); err != nil {
 		return err
 	}
-	ctx := d.context()
 	destination := Path(dir, id)
 	if stored, err := d.target().Exists(ctx, destination); err != nil {
 		return err
 	} else if stored {
 		return files.ErrAlreadyStored
 	}
-	source := path.Join(from, id)
+	source := path.Join(draftDir(dir, owner), id)
 	if d.temp == d.disk {
 		return d.target().Move(ctx, source, destination)
 	}
 	return d.waiting().MoveToDisk(ctx, source, d.target(), destination)
 }
 
-func (d *Driver) Revert(id, tmpDirectory string) error {
-	return d.discard(id, tmpDirectory, tempDir(tmpDirectory))
-}
-
-func (d *Driver) RevertForOwner(id, tmpDirectory, owner string) error {
+// Revert deletes the waiting upload id from owner's namespace.
+func (d *Driver) Revert(ctx context.Context, id, tmpDirectory, owner string) error {
 	if err := checkOwner(owner); err != nil {
 		return err
 	}
-	return d.discard(id, tmpDirectory, draftDir(tmpDirectory, owner))
-}
-
-func (d *Driver) discard(id, dir, from string) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
-	if err := checkDir(dir); err != nil {
+	if err := checkDir(tmpDirectory); err != nil {
 		return err
 	}
-	return ignoreMissing(d.waiting().Delete(d.context(), path.Join(from, id)))
+	return ignoreMissing(d.waiting().Delete(ctx, path.Join(draftDir(tmpDirectory, owner), id)))
 }
 
 // Load serves the stored file id to the uploader, after Iridium's own
@@ -287,42 +249,27 @@ func servedInline(name string) bool {
 	return false
 }
 
-func (d *Driver) Delete(id, dir string) error {
+// Delete removes the stored file id from dir.
+func (d *Driver) Delete(ctx context.Context, id, dir string) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
 	if err := checkDir(dir); err != nil {
 		return err
 	}
-	return ignoreMissing(d.target().Delete(d.context(), Path(dir, id)))
-}
-
-// FindFileByUUID returns the disk path and name of the stored file id in the
-// first of dirs holding it.
-func (d *Driver) FindFileByUUID(id string, dirs ...string) (string, string, error) {
-	if err := checkID(id); err != nil {
-		return "", "", err
-	}
-	for _, dir := range dirs {
-		if checkDir(dir) != nil {
-			continue
-		}
-		if _, err := d.StatStorageFile(id, dir); err == nil {
-			return Path(dir, id), id, nil
-		}
-	}
-	return "", "", fmt.Errorf("laravelfiles: no stored file %q: %w", id, fs.ErrNotExist)
+	return ignoreMissing(d.target().Delete(ctx, Path(dir, id)))
 }
 
 // StatStorageFile looks up one stored file, for Iridium's checks of the
-// files a form references.
-func (d *Driver) StatStorageFile(id, dir string) (*files.FileReadData, error) {
+// files a form references: nil and no error when dir doesn't hold it, or id
+// isn't one this package makes.
+func (d *Driver) StatStorageFile(ctx context.Context, id, dir string) (*files.FileReadData, error) {
 	if checkID(id) != nil || checkDir(dir) != nil {
-		return nil, files.ErrNotStored
+		return nil, nil
 	}
-	meta, err := d.target().Stat(d.context(), Path(dir, id))
+	meta, err := d.target().Stat(ctx, Path(dir, id))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, files.ErrNotStored
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -334,38 +281,23 @@ func readData(id string, meta storage.Metadata) *files.FileReadData {
 	return &files.FileReadData{Name: id, Size: meta.Size, MIME: meta.ContentType, Extension: path.Ext(id)}
 }
 
-func (d *Driver) ListStorageFiles(dir string) (map[string]*files.FileReadData, error) {
+// ListStorageFiles lists the files stored in dir.
+func (d *Driver) ListStorageFiles(ctx context.Context, dir string) (map[string]*files.FileReadData, error) {
 	if err := checkDir(dir); err != nil {
 		return nil, err
 	}
-	return list(d.context(), d.target(), strings.Trim(dir, "/"))
+	return list(ctx, d.target(), strings.Trim(dir, "/"))
 }
 
-func (d *Driver) ListTempFiles(tmpDirectory string) (map[string]*files.FileReadData, error) {
-	if err := checkDir(tmpDirectory); err != nil {
-		return nil, err
-	}
-	return list(d.context(), d.waiting(), tempDir(tmpDirectory))
-}
-
-func (d *Driver) ListTempFilesForOwner(tmpDirectory, owner string) (map[string]*files.FileReadData, error) {
+// ListTempFiles lists owner's waiting uploads under tmpDirectory.
+func (d *Driver) ListTempFiles(ctx context.Context, tmpDirectory, owner string) (map[string]*files.FileReadData, error) {
 	if err := checkDir(tmpDirectory); err != nil {
 		return nil, err
 	}
 	if err := checkOwner(owner); err != nil {
 		return nil, err
 	}
-	return list(d.context(), d.waiting(), draftDir(tmpDirectory, owner))
-}
-
-func (d *Driver) CountStorageFiles(dir string) (int, error) {
-	listed, err := d.ListStorageFiles(dir)
-	return len(listed), err
-}
-
-func (d *Driver) CountTmpFiles(tmpDirectory string) (int, error) {
-	listed, err := d.ListTempFiles(tmpDirectory)
-	return len(listed), err
+	return list(ctx, d.waiting(), draftDir(tmpDirectory, owner))
 }
 
 // list describes the files this package stored directly in dir on disk.

@@ -64,7 +64,7 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-func (w *world) driver(d *Driver) *Driver { return d.WithContext(w.ctx).(*Driver) }
+func (w *world) driver(d *Driver) *Driver { return d }
 
 // upload is a file as Iridium hands it to a driver.
 func upload(t *testing.T, name string, body []byte) []*files.FileMetadata {
@@ -97,51 +97,51 @@ func TestUploadsWaitOnTheTempDiskUntilSaved(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := w.driver(d)
-			id, err := d.ProcessForOwner(upload(t, "Cat Photo.PNG", png), "posts", "draft-1")
+			id, err := d.Process(w.ctx, upload(t, "Cat Photo.PNG", png), "posts", "draft-1")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !pngID.MatchString(id) {
 				t.Errorf("the upload's ID is %q", id)
 			}
-			waiting, err := d.ListTempFilesForOwner("posts", "draft-1")
+			waiting, err := d.ListTempFiles(w.ctx, "posts", "draft-1")
 			if err != nil || waiting[id] == nil {
 				t.Errorf("draft-1's uploads: %v, %v", waiting, err)
 			}
-			if others, _ := d.ListTempFilesForOwner("posts", "draft-2"); len(others) != 0 {
+			if others, _ := d.ListTempFiles(w.ctx, "posts", "draft-2"); len(others) != 0 {
 				t.Errorf("draft-2 sees %v", others)
 			}
-			if _, err := d.StatStorageFile(id, "posts"); !errors.Is(err, files.ErrNotStored) {
+			if found, err := d.StatStorageFile(w.ctx, id, "posts"); found != nil || err != nil {
 				t.Errorf("an unsaved upload is stored: %v", err)
 			}
 
-			if err := d.MoveProcessedForOwner(id, "posts", "draft-1"); err != nil {
+			if err := d.MoveProcessed(w.ctx, id, "posts", "draft-1"); err != nil {
 				t.Fatal(err)
 			}
-			stored, err := d.StatStorageFile(id, "posts")
+			stored, err := d.StatStorageFile(w.ctx, id, "posts")
 			if err != nil || stored.Size != int64(len(png)) || stored.Extension != ".png" {
 				t.Errorf("the saved file: %+v, %v", stored, err)
 			}
 			if exists, _ := storage.Use(d.Name()).Exists(w.ctx, "posts/"+id); !exists {
 				t.Error("the file isn't at its path on the disk")
 			}
-			if waiting, _ := d.ListTempFilesForOwner("posts", "draft-1"); len(waiting) != 0 {
+			if waiting, _ := d.ListTempFiles(w.ctx, "posts", "draft-1"); len(waiting) != 0 {
 				t.Errorf("the upload still waits: %v", waiting)
 			}
-			if err := d.MoveProcessedForOwner(id, "posts", "draft-1"); !errors.Is(err, files.ErrAlreadyStored) {
+			if err := d.MoveProcessed(w.ctx, id, "posts", "draft-1"); !errors.Is(err, files.ErrAlreadyStored) {
 				t.Errorf("saving it again: %v", err)
 			}
-			if listed, err := d.ListStorageFiles("posts"); err != nil || listed[id] == nil || len(listed) != 1 {
+			if listed, err := d.ListStorageFiles(w.ctx, "posts"); err != nil || listed[id] == nil || len(listed) != 1 {
 				t.Errorf("the directory holds %v, %v", listed, err)
 			}
 
-			if err := d.Delete(id, "posts"); err != nil {
+			if err := d.Delete(w.ctx, id, "posts"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := d.StatStorageFile(id, "posts"); !errors.Is(err, files.ErrNotStored) {
+			if found, err := d.StatStorageFile(w.ctx, id, "posts"); found != nil || err != nil {
 				t.Errorf("a deleted file is stored: %v", err)
 			}
-			if err := d.Delete(id, "posts"); err != nil {
+			if err := d.Delete(w.ctx, id, "posts"); err != nil {
 				t.Errorf("deleting it again: %v", err)
 			}
 		})
@@ -151,17 +151,17 @@ func TestUploadsWaitOnTheTempDiskUntilSaved(t *testing.T) {
 func TestRevertDiscardsAWaitingUpload(t *testing.T) {
 	w := newWorld(t)
 	d := w.driver(Disk("public"))
-	id, err := d.ProcessForOwner(upload(t, "a.png", png), "posts", "draft-1")
+	id, err := d.Process(w.ctx, upload(t, "a.png", png), "posts", "draft-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RevertForOwner(id, "posts", "draft-1"); err != nil {
+	if err := d.Revert(w.ctx, id, "posts", "draft-1"); err != nil {
 		t.Fatal(err)
 	}
-	if waiting, _ := d.ListTempFilesForOwner("posts", "draft-1"); len(waiting) != 0 {
+	if waiting, _ := d.ListTempFiles(w.ctx, "posts", "draft-1"); len(waiting) != 0 {
 		t.Errorf("a reverted upload waits: %v", waiting)
 	}
-	if err := d.MoveProcessedForOwner(id, "posts", "draft-1"); err == nil {
+	if err := d.MoveProcessed(w.ctx, id, "posts", "draft-1"); err == nil {
 		t.Error("a reverted upload was saved")
 	}
 }
@@ -170,23 +170,23 @@ func TestRefusesNamesItDidntMake(t *testing.T) {
 	w := newWorld(t)
 	d := w.driver(Disk("public"))
 	for name, err := range map[string]error{
-		"move a path":           d.MoveProcessedForOwner("../../.env", "posts", "draft-1"),
-		"delete a nested name":  d.Delete("posts/x.png", "posts"),
-		"delete out of tree":    d.Delete("0123456789abcdef0123456789abcdef.png", "../private"),
-		"revert as a path":      d.RevertForOwner("0123456789abcdef0123456789abcdef.png", "posts", "../draft"),
-		"move into dot-dot dir": d.MoveProcessed("0123456789abcdef0123456789abcdef.png", "posts/../../x"),
+		"move a path":           d.MoveProcessed(w.ctx, "../../.env", "posts", "draft-1"),
+		"delete a nested name":  d.Delete(w.ctx, "posts/x.png", "posts"),
+		"delete out of tree":    d.Delete(w.ctx, "0123456789abcdef0123456789abcdef.png", "../private"),
+		"revert as a path":      d.Revert(w.ctx, "0123456789abcdef0123456789abcdef.png", "posts", "../draft"),
+		"move into dot-dot dir": d.MoveProcessed(w.ctx, "0123456789abcdef0123456789abcdef.png", "posts/../../x", "draft-1"),
 	} {
 		if err == nil {
 			t.Errorf("%s: allowed", name)
 		}
 	}
-	if _, err := d.ProcessForOwner(upload(t, "a.png", png), "../outside", "draft-1"); err == nil {
+	if _, err := d.Process(w.ctx, upload(t, "a.png", png), "../outside", "draft-1"); err == nil {
 		t.Error("an upload outside the disk's tree was stored")
 	}
-	if _, err := d.StatStorageFile("../../etc/passwd", "posts"); !errors.Is(err, files.ErrNotStored) {
+	if found, err := d.StatStorageFile(w.ctx, "../../etc/passwd", "posts"); found != nil || err != nil {
 		t.Errorf("a path looked up: %v", err)
 	}
-	if _, err := d.ListStorageFiles("posts/../.."); err == nil {
+	if _, err := d.ListStorageFiles(w.ctx, "posts/../.."); err == nil {
 		t.Error("a directory outside the disk's tree was listed")
 	}
 }
@@ -232,11 +232,11 @@ func TestLoadServesStoredFiles(t *testing.T) {
 // store saves an upload in posts on d.
 func store(t *testing.T, d *Driver, name string, body []byte) string {
 	t.Helper()
-	id, err := d.ProcessForOwner(upload(t, name, body), "posts", "draft-1")
+	id, err := d.Process(w.ctx, upload(t, name, body), "posts", "draft-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.MoveProcessedForOwner(id, "posts", "draft-1"); err != nil {
+	if err := d.MoveProcessed(w.ctx, id, "posts", "draft-1"); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -297,9 +297,9 @@ func TestURLFollowsTheDisk(t *testing.T) {
 		}
 	}
 	routed("vault")
-	csp := iconfig.Config.CSPMode
-	iconfig.Config.CSPMode = true
-	t.Cleanup(func() { iconfig.Config.CSPMode = csp })
+	withCSP := iconfig.New()
+	withCSP.CSPMode = true
+	w.ctx = iconfig.NewContext(w.ctx, withCSP)
 	routed("s3")
 
 	// A disk no driver stores on isn't served, signed or not.
@@ -316,21 +316,21 @@ func TestSweepDeletesAbandonedUploads(t *testing.T) {
 	w := newWorld(t)
 	local := w.driver(Disk("public"))
 	bucket := w.driver(Disk("s3").TempOn("s3"))
-	oldLocal, _ := local.ProcessForOwner(upload(t, "old.png", png), "posts", "draft-1")
-	oldBucket, _ := bucket.ProcessForOwner(upload(t, "old.png", png), "posts", "draft-1")
+	oldLocal, _ := local.Process(w.ctx, upload(t, "old.png", png), "posts", "draft-1")
+	oldBucket, _ := bucket.Process(w.ctx, upload(t, "old.png", png), "posts", "draft-1")
 	aged := filepath.Join(w.root, "private", TempPrefix, "posts", ".drafts", "draft-1", oldLocal)
 	past := time.Now().Add(-48 * time.Hour)
 	if err := os.Chtimes(aged, past, past); err != nil {
 		t.Fatal(err)
 	}
 	w.bucket.Age(TempPrefix, 48*time.Hour)
-	freshLocal, _ := local.ProcessForOwner(upload(t, "new.png", png), "posts", "draft-1")
-	freshBucket, _ := bucket.ProcessForOwner(upload(t, "new.png", png), "posts", "draft-1")
+	freshLocal, _ := local.Process(w.ctx, upload(t, "new.png", png), "posts", "draft-1")
+	freshBucket, _ := bucket.Process(w.ctx, upload(t, "new.png", png), "posts", "draft-1")
 
 	if err := Sweep(w.ctx, 24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	left, _ := local.ListTempFilesForOwner("posts", "draft-1")
+	left, _ := local.ListTempFiles(w.ctx, "posts", "draft-1")
 	if left[oldLocal] != nil || left[freshLocal] == nil {
 		t.Errorf("the local temp disk holds %v", left)
 	}
