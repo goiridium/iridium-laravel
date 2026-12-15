@@ -76,7 +76,7 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 	if !ok || user.IsNil(found) {
 		return rules.NewValidationError(wrongPassword)
 	}
-	withPassword, ok := found.(user.WithPassword)
+	passwordHash, ok := passwordHashOf(found)
 	if !ok {
 		return rules.NewValidationError(wrongPassword)
 	}
@@ -87,7 +87,7 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 		}
 		return failed("couldn't read the user's wrong passwords", err)
 	}
-	if !hash.Check(password, withPassword.GetPasswordHash()) {
+	if !hash.Check(password, passwordHash) {
 		if err := rate.Hit(r.Context(), key, confirmLimit); err != nil {
 			slog.ErrorContext(r.Context(), "iridium: ConfirmPassword couldn't count a wrong password", "error", err)
 		}
@@ -97,4 +97,17 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 		slog.ErrorContext(r.Context(), "iridium: ConfirmPassword couldn't clear the user's wrong passwords", "error", err)
 	}
 	return nil
+}
+
+// passwordHashOf is the hash of found's password: Iridium's
+// (user.WithPassword), or, for an app's user model that is Iridium's user
+// itself under SignInWithLaravel, Laravel's (AuthPassword).
+func passwordHashOf(found user.IUser) (string, bool) {
+	switch u := found.(type) {
+	case user.WithPassword:
+		return u.GetPasswordHash(), true
+	case interface{ AuthPassword() string }:
+		return u.AuthPassword(), true
+	}
+	return "", false
 }
