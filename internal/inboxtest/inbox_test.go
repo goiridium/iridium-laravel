@@ -139,20 +139,22 @@ var errAnswer = errors.New("the answer isn't ready")
 func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumApp {
 	mux.HandleFunc("GET /admin/_test/flag", func(w http.ResponseWriter, r *http.Request) {
 		ctx := ctxbase.NewContext(r, w)
-		fmt.Fprintf(w, "exports %t, gate %t, unknown %t", iridiumlaravel.Active(&ctx, exports),
-			iridiumlaravel.Feature[*ctxbase.Context](exports)(&ctx), iridiumlaravel.Active(&ctx, unknown))
+		on, err := iridiumlaravel.Active(&ctx, exports)
+		_, unknownErr := iridiumlaravel.Active(&ctx, unknown)
+		gate := iridiumlaravel.Feature[*ctxbase.Context](exports)(&ctx)
+		fmt.Fprintf(w, "exports %t (fails %t), gate %t %d, unknown fails %t", on, err != nil, gate.Allowed, gate.Status, unknownErr != nil)
 	})
 	computed := 0
 	mux.HandleFunc("GET /admin/_test/cached", func(w http.ResponseWriter, r *http.Request) {
 		ctx := ctxbase.NewContext(r, w)
-		answer := iridiumlaravel.Cached(&ctx, "answer", time.Minute, func(context.Context) (int, error) {
+		answer, err := iridiumlaravel.Cached(&ctx, "answer", time.Minute, func(context.Context) (int, error) {
 			computed++
 			if r.URL.Query().Has("fail") {
 				return 0, errAnswer
 			}
 			return 40 + computed, nil
 		})
-		fmt.Fprintf(w, "answer %d", answer)
+		fmt.Fprintf(w, "answer %d (fails %t)", answer, errors.Is(err, errAnswer))
 	})
 	p := panel.New(mux).
 		ID("admin").
@@ -461,16 +463,15 @@ func TestFlagsAndTheCacheServeIridiumsCallbacks(t *testing.T) {
 	browser := client.NewBrowser().ActingAs(&ada)
 
 	exportsOn.set(false)
-	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports false, gate false, unknown false")
+	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports false (fails false), gate false 404, unknown fails true")
 	exportsOn.set(true)
 	feature.Forget(client.Context(), exports)
-	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports true, gate true, unknown false")
+	browser.Get("/admin/_test/flag").AssertOK().AssertSee("exports true (fails false), gate true 0, unknown fails true")
 
-	browser.Get("/admin/_test/cached").AssertOK().AssertSee("answer 41")
-	browser.Get("/admin/_test/cached").AssertOK().AssertSee("answer 41")
+	browser.Get("/admin/_test/cached").AssertOK().AssertSee("answer 41 (fails false)")
+	browser.Get("/admin/_test/cached").AssertOK().AssertSee("answer 41 (fails false)")
 	client.Travel(2 * time.Minute)
-	browser.Get("/admin/_test/cached?fail").AssertOK().AssertSee("answer 0")
-	client.AssertReported(errAnswer)
+	browser.Get("/admin/_test/cached?fail").AssertOK().AssertSee("answer 0 (fails true)")
 }
 
 // On a real queue the work waits for a worker, and the batch's callbacks and
