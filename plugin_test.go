@@ -1,11 +1,15 @@
 package iridiumlaravel
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"go.laravel.com/config"
+
+	iconfig "github.com/goiridium/iridium/config"
+	"github.com/goiridium/iridium/core/iridium"
 )
 
 func TestMountPaths(t *testing.T) {
@@ -86,4 +90,17 @@ func TestMountsAreNamedForLinks(t *testing.T) {
 		t.Fatalf("iridium.admin links to %q", link)
 	}
 	client.Get(link).AssertOK()
+}
+
+// A builder that panics, as iridium.NewApp does on a config that fails its
+// Validate, is an error, and so is one that returns no app.
+func TestCallBuilderTurnsAPanicIntoAnError(t *testing.T) {
+	p := New(func(*http.ServeMux, *iconfig.IridiumConfig) *iridium.IridiumApp { panic("bad cookie prefix") })
+	if _, err := p.callBuilder(http.NewServeMux()); err == nil || !strings.Contains(err.Error(), "bad cookie prefix") {
+		t.Errorf("a panicking builder: %v", err)
+	}
+	p = New(func(*http.ServeMux, *iconfig.IridiumConfig) *iridium.IridiumApp { return nil })
+	if _, err := p.callBuilder(http.NewServeMux()); err == nil {
+		t.Error("a builder that returned no app was accepted")
+	}
 }

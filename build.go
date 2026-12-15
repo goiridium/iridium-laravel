@@ -131,10 +131,11 @@ func (p *Plugin) buildApp(cfg *config.Config) (*built, error) {
 		p.signIn.install(p.cfg)
 	}
 	b.mux = http.NewServeMux()
-	b.app = p.build(b.mux, p.cfg)
-	if b.app == nil {
-		return nil, errors.New("iridium: the builder returned no app")
+	app, err := p.callBuilder(b.mux)
+	if err != nil {
+		return nil, err
 	}
+	b.app = app
 	if p.inbox {
 		b.app.PersistedNotifications(inboxCentre())
 	}
@@ -142,6 +143,21 @@ func (p *Plugin) buildApp(cfg *config.Config) (*built, error) {
 	b.app.Initialize(b.mux)
 	b.handler = &handler{mux: b.mux, next: b.app.Middleware(b.mux), broker: b.app.Broker(), names: newRouteNames(b.patterns), readTimeout: p.cfg.GetReadTimeout()}
 	return b, nil
+}
+
+// callBuilder runs the builder. iridium.NewApp panics on a config that
+// fails its Validate, so a panic is Register's error, which names the
+// problem, rather than a crash of every command.
+func (p *Plugin) callBuilder(mux *http.ServeMux) (app *iridium.IridiumApp, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			app, err = nil, fmt.Errorf("iridium: building the app: %v", v)
+		}
+	}()
+	if app = p.build(mux, p.cfg); app == nil {
+		return nil, errors.New("iridium: the builder returned no app")
+	}
+	return app, nil
 }
 
 // limits are Iridium's own caps on what it reads, for Laravel to enforce
