@@ -28,13 +28,13 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 ## Authorization
 
-- Gate with Laravel abilities, the app's policies: `Authorize(iridiumlaravel.Page(policies.ViewAnyPost()))` on a page, `Authorize(iridiumlaravel.Record(policies.UpdatePost))` on a record's pages, `Authorize(iridiumlaravel.Row(policies.DeletePost))` on row actions, `Authorize(iridiumlaravel.Bulk(policies.UpdatePost))` on bulk actions (every selected row must pass), `iridiumlaravel.For[C](ability)` for other callbacks, and `iridiumlaravel.Allows(ctx, ability).Allowed` inline.
-- They answer with Iridium's `auth.Response`: a policy's `auth.Deny("...")` is a 403 with its message, `auth.DenyAsNotFound()` a 404, `auth.DenyWithStatus(...)` its own status.
+- Gate with Laravel abilities, the app's policies: `Authorize(iridiumlaravel.Page(policies.ViewAnyPost()))` on a page, `Authorize(iridiumlaravel.Record(policies.UpdatePost))` on a record's pages, `Authorize(iridiumlaravel.Row(policies.DeletePost))` on row actions, `Authorize(iridiumlaravel.Bulk(policies.UpdatePost))` on bulk actions (every selected row must pass), `iridiumlaravel.For[C](ability)` for other callbacks, and `iridiumlaravel.Allows(ctx, ability)` inline.
+- They answer with Iridium's `(auth.Response, error)`: a policy's `auth.Deny("...")` is a 403 with its message, `auth.DenyAsNotFound()` a 404, `auth.DenyWithStatus(...)` its own status. An ability that errors or panics is the error, and fails the request.
 - Gate with `Authorize`, not only `HiddenFn`: a hidden button's route can still be requested.
 
 ## Validation
 
-- A form runs the same rules as the Laravel handler, with the form struct from the handler package: `rules := laravelrules.For[models.Post, posts.StorePost](...)` once, then `.Rules(rules.Rule())` on each field the struct checks and `Form(d).BeforeAction(rules.Rest)`. The submitted values are copied into the form struct field by field of the same Go name and checked once per request; each field shows the messages for its own Go path, and `Rest` halts the submit with any message no field showed.
+- A form runs the same rules as the Laravel handler, with the form struct from the handler package: `rules := laravelrules.For[models.Post, posts.StorePost](...)` once, then `.Rules(rules.Rule())` on each field the struct checks and `Form(d).BeforeAction(rules.Rest)`. The submitted values are read with each Iridium field's own decoding, copied into the form struct field by field of the same Go name and checked once per request; each field shows the messages for its own Go path, and `Rest` halts the submit with any message no field showed. Keep the fields For reads out of presentational layouts (sections, grids, tabs): it reaches them by their Go path.
 - Options: `laravelrules.Map(func(m *models.Post, f *posts.StorePost) {...})` fills fields whose names differ (their messages show as the form's); `laravelrules.Prepare(func(ctx *ctxform.FormSubmit[models.Post], f *posts.StorePost) error {...})` sets what the rules need besides the values, such as the record an edit form saves, so `Unique` ignores it; `laravelrules.Authorize()` runs the form struct's authorization, in `Rest`.
 - One field's rules, checked as the user types: `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`. A database rule queries on every check, `For`'s rules included: the whole struct is checked each time a field is.
 
@@ -59,7 +59,7 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 ## Flags and cache
 
-- `Authorize(iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports))` gates while a Laravel feature flag is on (a 404 while it's off); `Active(ctx, flag)` inline, which returns an error for a flag Laravel doesn't know. Under `Users`, define the panels' flags `ForGuests`.
+- `Authorize(iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports))` gates while a Laravel feature flag is on (a 404 while it's off; a flag it can't read fails the request); `Active(ctx, flag)` inline, which returns an error for a flag Laravel doesn't know. Under `Users`, define the panels' flags `ForGuests`.
 - `iridiumlaravel.Cached(ctx, key, ttl, fn)` caches a widget's data in Laravel's cache; return its error from the callback.
 - Iridium's callbacks (`TitleFn`, `LabelFn`, `StateFn`...) return `(value, error)`: an error fails the request and goes to Laravel's error reporting.
 

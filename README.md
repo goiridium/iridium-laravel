@@ -122,9 +122,10 @@ BulkAction("Publish").Authorize(iridiumlaravel.Bulk(policies.UpdatePost)) // eve
 
 Each answers with Iridium's `auth.Response`, keeping the denial's message and status: Laravel's `auth.Deny` is a 403,
 `auth.DenyAsNotFound` a 404, and `auth.DenyWithStatus` its own status. An ability that fails (an error or a panic)
-is logged and denied.
+is the check's error: Iridium fails the request with it, and never allows it.
 
-`For[C](ability)` fits any other callback, and `Allows(ctx, ability)` checks inline. `ConfirmPassword[T]()` is a
+`For[C](ability)` fits any other callback, and `Allows(ctx, ability)` checks inline, returning `(auth.Response, error)`
+as the checks do. `ConfirmPassword[T]()` is a
 field for an action's modal form that accepts only the user's own password, checked with Laravel's `hash.Check` and
 throttled in Laravel's cache, so a destructive action can ask for it first.
 
@@ -174,7 +175,8 @@ Form(d).BeforeAction(storePost.Rest).Schema(
 )
 ```
 
-The submitted values are read into the model by Go path, copied into the form struct field by field of the same Go
+The submitted values are read into the model by Go path, each decoded by the Iridium field there
+(`ctxrules.Value`: a time in the field's zone), copied into the form struct field by field of the same Go
 name, and Laravel's validator runs its `Rules` once per request, however many fields ask. Each field's `Rule` shows
 the messages for its own Go path (`items.1.name` is `Items[1].Name`), as the user types and on submit. `Rest`, run
 before the action, halts the submit with the messages no field showed. `Map` fills fields whose names differ,
@@ -243,8 +245,7 @@ iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{
 
 `Feature[*ctxpanel.PanelPage](features.Reports)` gates a page while a Laravel feature flag is on, and `Active(ctx,
 flag)` checks one inline. `Cached(ctx, key, ttl, fn)` is `cache.Remember` for widget callbacks. Both return their
-errors, for the callback to return. `Feature` can't (an `Authorize` callback returns no error): a flag it can't read
-is reported to Laravel and denied.
+errors, for the callback to return, and so does `Feature`: a flag it can't read fails the request.
 
 ## Logs, errors and tracing
 
@@ -311,6 +312,10 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
   10); until then, a reverse proxy with a body timeout covers it.
 - **Many-to-many relationships aren't saved** by `laraveldriver` yet: what an Iridium form holds for one is an open
   question (plan, Q19).
+- **`laravelrules.For` can't read a field inside a presentational layout** (a section, a grid, tabs). Iridium's
+  `ctxrules.Value` finds a field by its path in the form's tree, which names those layouts, and a Go path doesn't:
+  such a field fails the check (in development, Iridium panics on the path). Keep the fields `For` reads at the top
+  level or in repeaters until Iridium reads a field by its data path.
 - **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).
 - **The relay is the database only.** A Redis relay can follow when an app needs lower latency; toasts and
   notifications sit in the relay table for a minute.
