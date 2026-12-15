@@ -8,7 +8,7 @@ ignore (
 )
 
 require (
-	github.com/goiridium/iridium v0.3.0-alpha.5
+	github.com/goiridium/iridium v0.4.0-alpha.1
 	github.com/goiridium/iridium-icons v1.2.0
 	github.com/goiridium/iridium-laravel v0.0.0
 	go.laravel.com v0.3.0

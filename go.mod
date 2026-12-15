@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/a-h/templ v0.3.1118
-	github.com/goiridium/iridium v0.3.0-alpha.5
+	github.com/goiridium/iridium v0.4.0-alpha.1
 	go.laravel.com v0.3.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
