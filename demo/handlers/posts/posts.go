@@ -12,7 +12,7 @@ import (
 )
 
 // StorePost is what a post is written with. The admin panel's post form
-// checks it too (laravelrules.ValidateWith), so both share these rules.
+// checks it too (laravelrules.For), so both share these rules.
 type StorePost struct {
 	Title     string `json:"title"`
 	Body      string `json:"body"`

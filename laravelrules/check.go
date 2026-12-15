@@ -23,9 +23,8 @@ import (
 //	FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))
 //
 // Rules that read other fields (Same, RequiredIf) or every row (Each, When)
-// need a form struct: use ValidateWith. A database rule here queries each
-// time the field is checked, while the user types too; ValidateWith's run on
-// submit only. Check panics, when the form is built, if M has no field at
+// need a form struct: use For. A database rule here queries each time the
+// field is checked, while the user types too, as For's do. Check panics, when the form is built, if M has no field at
 // name.
 func Check[M any](name string, rs ...validation.Rule) *rules.Rule {
 	t, column, ok := modelField(reflect.TypeFor[M](), name)

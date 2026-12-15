@@ -12,7 +12,7 @@ import (
 )
 
 // posts.StorePost decides what a post may be written with, in the admin
-// panel (laravelrules.ValidateWith) as in the app's own handler.
+// panel (laravelrules.For) as in the app's own handler.
 
 const takenMessage = "The title has already been taken."
 
