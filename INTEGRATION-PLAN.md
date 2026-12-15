@@ -143,6 +143,24 @@ trip, a Laravel command's write reaching two users' tables, and a queued bulk ac
 off the relay or the inbox, or keeping Laravel's session on logout, each fails a spec. Phase 9 says what building it
 turned up.
 
+**Ported to Iridium #89 and #90 (2026-12-14), not yet compiled.** The core hooks moved from the local branch
+`claude/laravel-hooks` to [goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89), reworked into
+Iridium's design, and [#90](https://github.com/goiridium/iridium/pull/90); `go.work` points at a checkout of them.
+The plugin is ported on `claude/iridium-core-redesign`, unbuilt and untested while the machine is busy:
+- Sign-in is a `guard.Guard` (`SignInWithLaravel`) or `sessionguard` over a `user.Provider` (`Users`); user IDs
+  are strings, Laravel's `AuthIdentifier` (Q5 resolved).
+- No Iridium globals: the plugin reaches its app (`app.Context`, `app.Broker()`, `app.Middleware`); helpers outside
+  a request reach the one app the process serves.
+- `config.ParseEnv` maps Laravel's environment; `config.ErrorReporter` sends Iridium's errors and panics to Laravel
+  (D10).
+- `laravelfiles` is a context-taking `files.FilePondDriver` (C7, C9); the relay runs on the app's broker (C10); the
+  inbox stores by text user ID in the caller's context (C15).
+- `laravelrules.For` checks through field rules (C6), the form struct checked once per request, and `Rest` as the
+  form's `BeforeAction`. C5 was dropped.
+- `Allows`, `For`, `Page`, `Record`, `Row` and `Bulk` answer with Iridium's `auth.Response`, keeping a Laravel
+  denial's message and status (C4's aim).
+- Callbacks and the flag and cache helpers return `(value, error)` (#90).
+
 **Defects found since:**
 
 | # | Defect | Basis | Fixed in |
@@ -513,7 +531,7 @@ session cookie today. The CSRF token and anonymous IDs rotate when the resolved 
      call's panic on a type mismatch.
    - **What it returns:**
      - the model itself, when `*U` implements `user.IUser`, so `ctx.UserAs[*models.User]()` keeps working;
-     - otherwise a `User[U]` wrapper, whose `GetID` parses `AuthIdentifier()`. That means numeric user keys only (Q5).
+     - otherwise a `User[U]` wrapper, whose `GetID` is `AuthIdentifier()`, any key type (Q5, resolved by #89's string IDs).
    - **Startup checks:**
      - `auth.Session[U]` is in the Web stack;
      - with `VerifiedEmail()`, `U` implements `MustVerifyEmail`;
@@ -1007,23 +1025,27 @@ All done, 2026-12-10: `internal/scaffold`, `commands_test.go`, `TestMountsAreNam
 
 Every change here is framework-neutral, and each goes through an issue first (§2).
 
-| # | Change | Size | Needed by | Without it |
+Every hook the plugin needs is in [goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89), reworked
+from these drafts, and [#90](https://github.com/goiridium/iridium/pull/90) builds on it. The table keeps each draft
+and says where it went; the details below are the drafts as first written.
+
+| # | Change | Size | Needed by | Now |
 |---|---|---|---|---|
-| C1 | External sign-in: `UserResolver`, `LoginURL` and `LogoutURL` on `IridiumConfig`; `ErrExternalAuth`; the CSRF token and anonymous IDs rotate when the resolved user changes | M | Phase 2 | prototype only |
-| C2 | `user.ContextLookup` (`GetByIDContext`, `GetByIdentifierContext`) and `SessionUserContext`; the four call sites pass the request's context | S | own-session mode without GORM | capture the app's context from `Options.Services` (the demo does, since Phase 1) |
-| C3 | The login page honours a local `?return=` | S | own-session mode | users land on `/` after login |
-| C4 | `CanAccessErr` keeps a denial's status | S | Phase 3 (optional) | every denial is a 403 |
-| C5 | A form `Validate(fn)` hook and `FieldErrors`, run after `FormModel()` and before the action | S–M | Phase 5 | a hidden per-field `ValidateFn` reading a per-request cache (a hack) |
-| C6 | `ctxrules.Context(ICtxRule) context.Context` | S | Phase 5 | type-assert `GetRequest()` (works, but not by contract) |
-| C7 | `files.ContextBinder` and `files.FileStater` | M | Phase 6 | disks built in `Register`; a directory listing on every render |
-| C8 | Configurable extra `img-src` sources in the CSP | S | Phase 6 (S3) | the proxy route |
-| C9 | An exported one-shot `SweepTemp(olderThan)` | S | Phase 6 | about 20 lines copied into the plugin |
-| C10 | `Broker.Relay`, `Deliver` and `Resync` | S | Phase 4 | intents from the plugin's own helpers only |
-| C11 | `middleware.OnPanic`; `sse.send` logs through `logger` | S | Phase 8 | panics are logged by Iridium only |
+| C1 | External sign-in: `UserResolver`, `LoginURL` and `LogoutURL` on `IridiumConfig`; `ErrExternalAuth`; the CSRF token and anonymous IDs rotate when the resolved user changes | M | Phase 2 | #89, as `IridiumConfig.Guard` (`guard.Guard`: `User`, `LoginURL`, `Logout`) |
+| C2 | `user.ContextLookup` (`GetByIDContext`, `GetByIdentifierContext`) and `SessionUserContext`; the four call sites pass the request's context | S | own-session mode without GORM | #89, as `user.Provider` (`FindByID(ctx, id)`, `FindByIdentifier`) for `sessionguard`; IDs are strings |
+| C3 | The login page honours a local `?return=` | S | own-session mode | #89, through `LoginURL`'s `returnTo` |
+| C4 | `CanAccessErr` keeps a denial's status | S | Phase 3 (optional) | #89's `auth.Response` (`Deny`, `DenyAsNotFound`, `DenyWithStatus`) |
+| C5 | A form `Validate(fn)` hook and `FieldErrors`, run after `FormModel()` and before the action | S–M | Phase 5 | Dropped: field rules (C6), the form struct checked once per request, and `BeforeAction` |
+| C6 | `ctxrules.Context(ICtxRule) context.Context` | S | Phase 5 | #89: rules get `*ctxform.Field` (`FieldPath()`), messages through `rules.Message` |
+| C7 | `files.ContextBinder` and `files.FileStater` | M | Phase 6 | #89: `files.FilePondDriver` takes a context and an owner, `StatStorageFile` included |
+| C8 | Configurable extra `img-src` sources in the CSP | S | Phase 6 (S3) | not needed: the plugin's file route |
+| C9 | An exported one-shot `SweepTemp(olderThan)` | S | Phase 6 | #89 |
+| C10 | `Broker.Relay`, `Deliver` and `Resync` | S | Phase 4 | #89, on the app's broker (`app.Broker()`), with `Close` |
+| C11 | `middleware.OnPanic`; `sse.send` logs through `logger` | S | Phase 8 | #89, as `config.ErrorReporter` (callbacks' errors too; `report.Panic`) |
 | C12 | Not needed. It was `make:resource`'s generator as a library; the plugin writes its own `laraveldriver` templates and runs the alias generator through `go generate` (Phase 9) | – | – | – |
 | C13 | Dropped. It was a `ClientAddress` hook for login throttling behind `*` proxies; the plugin hands Iridium Laravel's client address instead (Phase 0, item 5) | – | – | – |
-| C14 | A broker call that closes one user's streams | S | Q9 | streams last until they reconnect |
-| C15 | `notification.StoreBinder`, `ContextBinder`, `Bind` and `Notification.PersistContext`; the inbox routes, the bell and persisted actions bind the request's context | S | Phase 7 | the inbox store reaches Laravel's database through a context captured at boot, which tests with several apps can't use |
+| C14 | A broker call that closes one user's streams | S | Q9 | waits on Q9 |
+| C15 | `notification.StoreBinder`, `ContextBinder`, `Bind` and `Notification.PersistContext`; the inbox routes, the bell and persisted actions bind the request's context | S | Phase 7 | #89: the store's methods and `Persist(ctx, ...)` take the context |
 
 **C1 in detail** [R auth §1]:
 - **`RequireUserAccount`, when a resolver is set:**
@@ -1075,7 +1097,7 @@ These are flagged only. The owner decides whether to raise them with Laravel.
 | Q2 | Core hooks are welcome, decided one issue at a time. C1, C5, C7 and C10 matter most |
 | Q3 | Validation runs the app's own Laravel form structs first (form-level `ValidateWith`); field-level helpers come second |
 | Q4 | One server and local or public disks first; the relay and S3 right after |
-| Q5 | Numeric user IDs only for now. UUID or ULID keys would need string user IDs in core, an L change |
+| Q5 | Resolved: Iridium's user IDs are strings since #89, so the plugin's user ID is Laravel's `AuthIdentifier` as is, UUID and ULID keys included |
 | Q7 | The plugin ships its own sign-in page, so apps don't have to write a login. Templ files in plugins are fine |
 
 **These have a default.** Work goes ahead with it unless the owner says otherwise:

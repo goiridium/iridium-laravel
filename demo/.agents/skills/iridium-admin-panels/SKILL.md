@@ -23,19 +23,20 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 ## Signing in
 
 - `SignInWithLaravel[U]()`: Laravel's session signs users in, on the plugin's page at `/admin/login`, or the app's own with `UseAppLogin()`. `Only(ability)` limits who may use the panels; `VerifiedEmail()`, `NameAsLogin()` and `SignInLimit(...)` adjust the page.
-- In Iridium callbacks, `ctx.UserAs[*models.User]()` gives the Laravel user when `*models.User` implements Iridium's `user.IUser`, and `ctx.UserAs[*iridiumlaravel.User[models.User]]()` otherwise.
-- `Users(users, identifier)` has Iridium sign users in itself, from Laravel's user store.
+- In Iridium callbacks, `ctx.UserAs[*models.User]()` gives the Laravel user when `*models.User` implements Iridium's `user.IUser` (`GetID() string`, such as `user.FormatID(u.ID)`), and `ctx.UserAs[*iridiumlaravel.User[models.User]]()` otherwise.
+- `Users(users)` has Iridium sign users in itself (its `sessionguard`), from Laravel's user store.
 
 ## Authorization
 
-- Gate with Laravel abilities, the app's policies: `CanAccess(iridiumlaravel.Page(policies.ViewAnyPost()))` on a page, `CanAccess(iridiumlaravel.Record(policies.UpdatePost))` on a record's pages, `Can(iridiumlaravel.Row(policies.DeletePost))` on row actions, `Can(iridiumlaravel.Bulk(policies.UpdatePost))` on bulk actions (every selected row must pass), `iridiumlaravel.For[C](ability)` for other callbacks, and `iridiumlaravel.Allows(ctx, ability)` inline.
-- Gate with `Can` and `CanAccess`, not only `HiddenFn`: a hidden button's route can still be requested.
+- Gate with Laravel abilities, the app's policies: `Authorize(iridiumlaravel.Page(policies.ViewAnyPost()))` on a page, `Authorize(iridiumlaravel.Record(policies.UpdatePost))` on a record's pages, `Authorize(iridiumlaravel.Row(policies.DeletePost))` on row actions, `Authorize(iridiumlaravel.Bulk(policies.UpdatePost))` on bulk actions (every selected row must pass), `iridiumlaravel.For[C](ability)` for other callbacks, and `iridiumlaravel.Allows(ctx, ability).Allowed` inline.
+- They answer with Iridium's `auth.Response`: a policy's `auth.Deny("...")` is a 403 with its message, `auth.DenyAsNotFound()` a 404, `auth.DenyWithStatus(...)` its own status.
+- Gate with `Authorize`, not only `HiddenFn`: a hidden button's route can still be requested.
 
 ## Validation
 
-- A form runs the same rules as the Laravel handler: `Validate(laravelrules.ValidateWith[models.Post, posts.StorePost](...))`, with the form struct from the handler package. The submitted model is copied into the form struct field by field of the same Go name, and each failing field's messages go to the Iridium field of the same Go path.
-- Options: `laravelrules.Map(func(m *models.Post, f *posts.StorePost) {...})` fills fields whose names differ (their messages show as the form's); `laravelrules.Prepare(func(ctx *ctxform.FormSubmit[models.Post], f *posts.StorePost) error {...})` sets what the rules need besides the values, such as the record an edit form saves, so `Unique` ignores it; `laravelrules.Authorize()` runs the form struct's authorization.
-- One field's rules, checked as the user types: `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`. A database rule there queries on every check: keep `Unique` and `Exists` in `ValidateWith`, which runs on submit.
+- A form runs the same rules as the Laravel handler, with the form struct from the handler package: `rules := laravelrules.For[models.Post, posts.StorePost](...)` once, then `.Rules(rules.Rule())` on each field the struct checks and `Form(d).BeforeAction(rules.Rest)`. The submitted values are copied into the form struct field by field of the same Go name and checked once per request; each field shows the messages for its own Go path, and `Rest` halts the submit with any message no field showed.
+- Options: `laravelrules.Map(func(m *models.Post, f *posts.StorePost) {...})` fills fields whose names differ (their messages show as the form's); `laravelrules.Prepare(func(ctx *ctxform.FormSubmit[models.Post], f *posts.StorePost) error {...})` sets what the rules need besides the values, such as the record an edit form saves, so `Unique` ignores it; `laravelrules.Authorize()` runs the form struct's authorization, in `Rest`.
+- One field's rules, checked as the user types: `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`. A database rule queries on every check, `For`'s rules included: the whole struct is checked each time a field is.
 
 ## Files
 
@@ -52,20 +53,21 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 ## Notifications and queued work
 
-- `Notifications()` gives users an inbox in the panels. From Laravel, send a notification whose `Messages` include `Channels: []any{iridiumlaravel.Message{Title: "...", Type: "success", Inbox: true, Toast: true}}`. From Iridium code, `notification.New("...").PersistContext(ctx, user)`, never `Persist`, which has no database to write to.
+- `Notifications()` gives users an inbox in the panels. From Laravel, send a notification whose `Messages` include `Channels: []any{iridiumlaravel.Message{Title: "...", Type: "success", Inbox: true, Toast: true}}`. From Iridium code, `notification.New("...").Persist(ctx, user)` with the request's context.
 - A bulk action queues its work: `iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{UserID: me.GetID(), Title: "Published 3 posts", Refresh: []string{"posts"}})`, or `StartWorkflow`. Jobs carry IDs, not models, and are in `jobs.All`. `Done`'s user is told in their inbox and with a toast; toast "queued" in the action itself with `notification.New("...").Send(ctx)`.
 - `iridiumlaravel.Progress("posts")` in a job's `Middleware() []queue.Middleware` refreshes those components as each job finishes.
 
 ## Flags and cache
 
-- `iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports)` gates while a Laravel feature flag is on; `Active(ctx, flag)` inline. Under `Users`, define the panels' flags `ForGuests`.
-- `iridiumlaravel.Cached(ctx, key, ttl, fn)` caches a widget's data in Laravel's cache.
+- `Authorize(iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports))` gates while a Laravel feature flag is on (a 404 while it's off); `Active(ctx, flag)` inline, which returns an error for a flag Laravel doesn't know. Under `Users`, define the panels' flags `ForGuests`.
+- `iridiumlaravel.Cached(ctx, key, ttl, fn)` caches a widget's data in Laravel's cache; return its error from the callback.
+- Iridium's callbacks (`TitleFn`, `LabelFn`, `StateFn`...) return `(value, error)`: an error fails the request and goes to Laravel's error reporting.
 
 ## Testing
 
 - Write feature tests with the app's `tests.New(t)`: `client.NewBrowser().ActingAs(&user)` signs that user in to the panels too.
 - Iridium's forms and actions post as htmx does: load the page, then post to the action with `HX-Request: true` and the page's `X-CSRF-Token` response header.
-- Toasts and refreshes go over the user's event stream, not the response: watch `sse.GlobalBroker.Relay(func(e sse.Envelope) {...})` to assert on them.
+- Toasts and refreshes go over the user's event stream, not the response: watch `plugin.App().Broker().Relay(func(e sse.Envelope) {...})` to assert on them (`e.UserID` is the user's `GetID()`, a string).
 - `iridiumtest.NewFakeS3(t, bucket).Env()` gives an `s3` disk on an in-memory bucket.
 - A process serves one Iridium app, built from the first app's plugin options.
 
