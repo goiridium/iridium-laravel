@@ -94,7 +94,7 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 	mux.HandleFunc("GET /admin/_test/user", func(w http.ResponseWriter, r *http.Request) {
 		ctx := ctxbase.NewContext(r, w)
 		if u, ok := ctx.UserAs[*iridiumlaravel.User[User]](); ok {
-			fmt.Fprintf(w, "iridium: user %s %s %s", u.GetID(), u.GetIdentifier(), u.Model.Name)
+			fmt.Fprintf(w, "iridium: user %s %s %s", u.GetID(), u.Model.Email, u.Model.Name)
 			return
 		}
 		fmt.Fprint(w, "iridium: guest")
@@ -112,7 +112,7 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 
 func serve(t *testing.T) *laraveltest.Client {
 	t.Helper()
-	plugin := iridiumlaravel.New(adminApp).Users[User](activeUsers{}, func(u *User) string { return u.Email })
+	plugin := iridiumlaravel.New(adminApp).Users[User](activeUsers{})
 	options := laravel.Options{Migrations: migrations, Packages: []laravel.Package{plugin}}
 	return iridiumtest.New(t, options, laraveltest.Env(map[string]string{
 		"DATABASE_URL":  "sqlite:storage/test.sqlite",
@@ -213,7 +213,7 @@ func TestTheAppsUsersProviderDecidesWhoSignsIn(t *testing.T) {
 
 func TestUsersAndSignInWithLaravelDontMix(t *testing.T) {
 	plugin := iridiumlaravel.New(adminApp).
-		Users[User](activeUsers{}, nil).
+		Users[User](activeUsers{}).
 		SignInWithLaravel[User]()
 	if err := plugin.Register(&laravel.Registrar{}); err == nil {
 		t.Fatal("Register accepted Users with SignInWithLaravel")

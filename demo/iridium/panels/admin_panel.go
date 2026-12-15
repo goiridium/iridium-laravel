@@ -72,11 +72,11 @@ func posts() *laraveldriver.Driver[models.Post] {
 // the Laravel session.
 func userMenu() *menu.MenuResolvable[*ctxpanel.PanelMenu, any] {
 	return panel.NewUserMenu().
-		LabelFn(func(ctx *ctxpanel.PanelMenu) string {
+		LabelFn(func(ctx *ctxpanel.PanelMenu) (string, error) {
 			if u, ok := ctx.UserAs[*models.User](); ok {
-				return u.Name
+				return u.Name, nil
 			}
-			return ""
+			return "", nil
 		}).
 		Actions(
 			panel.NewMenuAction("logout").Label("Log out").Icon(icons.LogOut).

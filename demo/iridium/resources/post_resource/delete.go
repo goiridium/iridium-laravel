@@ -16,7 +16,7 @@ import (
 // the post and goes back to the list.
 func DeleteButton(d driver.IDriver[models.Post]) *page.HeaderRecordAction[models.Post] {
 	return page.NewHeaderRecordAction[models.Post]("Delete", d).
-		Can(iridiumlaravel.Record(policies.DeletePost)).
+		Authorize(iridiumlaravel.Record(policies.DeletePost)).
 		Destructive().
 		ModalTitle("Delete this post?").
 		ModalDescription("Type your password to delete it.").

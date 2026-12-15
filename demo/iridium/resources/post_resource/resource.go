@@ -41,7 +41,7 @@ func New(d driver.IDriver[models.Post]) *resource.BaseResource[models.Post] {
 	view, edit := View(d), Edit(d)
 	view.HeaderActions(EditButton(edit), DeleteButton(d))
 	return resource.New[models.Post]("Post").
-		CanAccess(iridiumlaravel.Page(policies.ViewAnyPost())).
+		Authorize(iridiumlaravel.Page(policies.ViewAnyPost())).
 		Pages(List(d, view), view, Create(d), edit, Write())
 }
 
@@ -72,7 +72,7 @@ func ListTable(d driver.IDriver[models.Post]) *table.TableDefinition[models.Post
 // saved (listeners.All).
 func PublishSelected() *tableactions.BulkAction[models.Post] {
 	return BulkAction("Publish").
-		Can(iridiumlaravel.Bulk(policies.UpdatePost)).
+		Authorize(iridiumlaravel.Bulk(policies.UpdatePost)).
 		Callback(func(ctx *ctxtable.TableBulkAction[models.Post]) error {
 			var publish []any
 			for _, post := range ctx.Models {
@@ -108,7 +108,7 @@ func postsCount(n int) string {
 // rows it refuses have no Delete button.
 func DeleteRow() *tableactions.RowAction[models.Post] {
 	return RowAction("Delete").
-		Can(iridiumlaravel.Row(policies.DeletePost)).
+		Authorize(iridiumlaravel.Row(policies.DeletePost)).
 		RequiresConfirmation().
 		Callback(func(ctx *ctxtable.TableRowAction[models.Post]) error {
 			if err := model.Delete(ctx.GetRequest().Context(), ctx.Model); err != nil {
@@ -123,7 +123,7 @@ func DeleteRow() *tableactions.RowAction[models.Post] {
 // every one: a selection with another author's post is refused.
 func DeleteSelected() *tableactions.BulkAction[models.Post] {
 	return BulkAction("Delete").
-		Can(iridiumlaravel.Bulk(policies.DeletePost)).
+		Authorize(iridiumlaravel.Bulk(policies.DeletePost)).
 		RequiresConfirmation().
 		Callback(func(ctx *ctxtable.TableBulkAction[models.Post]) error {
 			err := db.Transaction(ctx.GetRequest().Context(), func(tx context.Context) error {
@@ -155,15 +155,20 @@ func editing(ctx *ctxform.FormSubmit[models.Post], f *posts.StorePost) error {
 	return nil
 }
 
+// storePost checks the post forms with posts.StorePost, the rules the
+// app's own handler validates with.
+var storePost = laravelrules.For[models.Post, posts.StorePost](laravelrules.Prepare(editing))
+
 // RecordForm is used by the create and edit pages. Add a field for each
 // model field to edit, for example FormInput("Name"). Its builders give the
-// browser hints; posts.StorePost's rules decide on submit.
+// browser hints; posts.StorePost's rules decide, through storePost's Rule on
+// each field it checks.
 func RecordForm(d driver.IDriver[models.Post]) *form.FormDefinitionResolvable[models.Post] {
 	return Form(d).ID("post").WarnOnRecordChange().
-		Validate(laravelrules.ValidateWith[models.Post, posts.StorePost](laravelrules.Prepare(editing))).
+		BeforeAction(storePost.Rest).
 		Schema(
-			FormInput("Title").Required().MaxLength(255),
-			FormTextArea("Body").Required(),
+			FormInput("Title").Required().MaxLength(255).Rules(storePost.Rule()),
+			FormTextArea("Body").Required().Rules(storePost.Rule()),
 			FormSwitch("Published"),
 			FormFileUpload("Image", images).Path(models.ImagesDir).
 				Accept([]string{"image/*"}).

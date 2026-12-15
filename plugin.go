@@ -167,9 +167,8 @@ func GORMDialector(fn func(cfg *config.Config) (gorm.Dialector, error)) GORMOpti
 // sessionguard.Guard whose user.Provider finds users through users, the
 // app's auth.Users provider (auth.ModelUsers[U]{} queries U's table by
 // email), on each request's database. A user the provider stops finding is
-// signed out on their next request. identifier is what the panels show for a
-// user, such as their email address (nil for AuthIdentifier). Iridium's
-// callbacks get a *User[U], whose ID is AuthIdentifier.
+// signed out on their next request. Iridium's callbacks get a *User[U],
+// whose ID is AuthIdentifier.
 //
 // The guard rolls a user's session forward while they work, as sessionguard
 // does by default; tune it through Config().Guard.(*sessionguard.Guard)
@@ -179,9 +178,9 @@ func GORMDialector(fn func(cfg *config.Config) (gorm.Dialector, error)) GORMOpti
 // in to the app, and its sessions and keys are Iridium's own (rotating
 // APP_KEY signs everyone out of the panels). SignInWithLaravel shares one
 // sign-in instead.
-func (p *Plugin) Users[U auth.Authenticatable](users auth.Users[U], identifier func(*U) string) *Plugin {
+func (p *Plugin) Users[U auth.Authenticatable](users auth.Users[U]) *Plugin {
 	p.users = true
-	p.cfg.Guard = sessionguard.New(provider[U]{users: users, identifier: identifier})
+	p.cfg.Guard = sessionguard.New(provider[U]{users: users})
 	return p
 }
 

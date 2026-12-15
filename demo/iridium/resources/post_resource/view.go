@@ -16,7 +16,7 @@ import (
 func View(d driver.IDriver[models.Post]) *pages.PanelFormRecordPage[models.Post] {
 	return pages.NewPanelFormRecordPage[models.Post]("View", "{id}/view", Details(d)).
 		Title("Post").
-		CanAccess(iridiumlaravel.Record(policies.ViewPost)).
+		Authorize(iridiumlaravel.Record(policies.ViewPost)).
 		Operation(enum.FormOperationView.String()).
 		TabHidden()
 }

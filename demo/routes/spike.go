@@ -6,7 +6,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"github.com/goiridium/iridium/network/sse"
+	iridiumlaravel "github.com/goiridium/iridium-laravel"
 
 	"app/models"
 )
@@ -23,11 +23,13 @@ func spike(route *routing.Router) {
 	})
 	// A Laravel write refreshes the posts table open in Iridium.
 	route.Get("/spike/touch", func(r *web.Request) *web.Response {
-		p := models.Post{Title: "Written by a Laravel handler", Body: "model.Create, then Iridium's SSE broker."}
+		p := models.Post{Title: "Written by a Laravel handler", Body: "model.Create, then iridiumlaravel.Refresh."}
 		if err := model.Create(r, &p); err != nil {
 			return web.JSON(map[string]string{"error": err.Error()})
 		}
-		sse.GlobalBroker.UpdateByFEID("posts")
+		if err := iridiumlaravel.Refresh(r, "posts"); err != nil {
+			return web.JSON(map[string]string{"error": err.Error()})
+		}
 		return web.JSON(p)
 	})
 	// Who Laravel thinks is signed in.

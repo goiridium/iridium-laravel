@@ -15,6 +15,7 @@ import (
 
 	iridiumlaravel "github.com/goiridium/iridium-laravel"
 
+	"app/bootstrap"
 	"app/models"
 )
 
@@ -33,7 +34,7 @@ func told(t *testing.T, n *newsroom, u models.User) []string {
 		Title string `json:"title"`
 		Type  string `json:"type"`
 	}
-	rows, err := db.Table(iridiumlaravel.NotificationsTable).WhereEq("user_id", u.ID).Get[row](n.client.Context())
+	rows, err := db.Table(iridiumlaravel.NotificationsTable).WhereEq("user_id", u.GetID()).Get[row](n.client.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,16 +53,17 @@ func broadcasts(t *testing.T) func() string {
 	t.Helper()
 	var mu sync.Mutex
 	var got strings.Builder
-	sse.GlobalBroker.Relay(func(e sse.Envelope) {
+	broker := bootstrap.Admin().App().Broker()
+	broker.Relay(func(e sse.Envelope) {
 		mu.Lock()
 		defer mu.Unlock()
-		if e.UserID != 0 {
-			fmt.Fprintf(&got, "user %d: %s\n", e.UserID, e.Content)
+		if e.UserID != "" {
+			fmt.Fprintf(&got, "user %s: %s\n", e.UserID, e.Content)
 		} else {
 			fmt.Fprintf(&got, "all: %s\n", e.Key)
 		}
 	})
-	t.Cleanup(func() { sse.GlobalBroker.Relay(nil) })
+	t.Cleanup(func() { broker.Relay(nil) })
 	return func() string {
 		mu.Lock()
 		defer mu.Unlock()

@@ -304,7 +304,9 @@ func NewAdminPanel(mux *http.ServeMux) *panel.Panel {
 		)
 
 	// Everyone signs in: with Laravel's session under SignInWithLaravel
-	// (bootstrap/app.go), on the plugin's page at /admin/login.
+	// (bootstrap/app.go), on the plugin's page at /admin/login. Under
+	// Users, RequireUserAccount also renews a signed-in user's session
+	// while they work (sessionguard's Refresh).
 	p.AuthMiddleware(middleware.RequireUserAccount)
 
 	return p

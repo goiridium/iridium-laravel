@@ -16,9 +16,6 @@ import (
 // returns it, and Model is the user.
 type User[U auth.Authenticatable] struct {
 	Model *U
-
-	// identifier names the user under Users (see GetIdentifier).
-	identifier func(*U) string
 }
 
 func newUser[U auth.Authenticatable](u *U) (*User[U], error) {
@@ -32,24 +29,6 @@ func newUser[U auth.Authenticatable](u *U) (*User[U], error) {
 func (u *User[U]) GetID() string {
 	if u.Model == nil {
 		return ""
-	}
-	return (*u.Model).AuthIdentifier()
-}
-
-// GetIdentifier is Users' identifier, or else the email address of a user
-// type that implements auth.MustVerifyEmail, or else AuthIdentifier.
-func (u *User[U]) GetIdentifier() string {
-	if u.Model == nil {
-		return ""
-	}
-	if u.identifier != nil {
-		return u.identifier(u.Model)
-	}
-	if v, ok := any(*u.Model).(auth.MustVerifyEmail); ok {
-		return v.EmailForVerification()
-	}
-	if v, ok := any(u.Model).(auth.MustVerifyEmail); ok {
-		return v.EmailForVerification()
 	}
 	return (*u.Model).AuthIdentifier()
 }
@@ -69,8 +48,7 @@ var _ user.WithPassword = (*User[struct{ auth.Authenticatable }])(nil)
 // it finds users through the app's auth.Users provider, on the database of
 // the request's context.
 type provider[U auth.Authenticatable] struct {
-	users      auth.Users[U]
-	identifier func(*U) string
+	users auth.Users[U]
 }
 
 var _ user.Provider = provider[struct{ auth.Authenticatable }]{}
@@ -93,10 +71,5 @@ func (p provider[U]) found(model *U, err error) (user.IUser, error) {
 	if err != nil || model == nil {
 		return nil, err
 	}
-	w, err := newUser(model)
-	if err != nil {
-		return nil, err
-	}
-	w.identifier = p.identifier
-	return w, nil
+	return newUser(model)
 }

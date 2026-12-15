@@ -67,6 +67,10 @@ func Options() laravel.Options {
 // iridium_notifications table, which finished bulk actions write to.
 var admin = iridiumlaravel.New(panels.NewAdminApp).SignInWithLaravel[models.User]().RelayDatabase().Notifications()
 
+// Admin is the plugin serving the admin panel, for tests that reach its
+// Iridium app (Admin().App()).
+func Admin() *iridiumlaravel.Plugin { return admin }
+
 func share(r *web.Request) (inertia.Props, error) {
 	return inertia.Props{
 		"name":   config.From(r).App.Name,

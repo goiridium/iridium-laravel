@@ -22,7 +22,7 @@ func Edit(d driver.IDriver[models.Post]) *pages.PanelFormRecordPage[models.Post]
 	})
 	return pages.NewPanelFormRecordPage[models.Post]("Edit", "{id}/edit", f).
 		Title("Edit Post").
-		CanAccess(iridiumlaravel.Record(policies.UpdatePost)).
+		Authorize(iridiumlaravel.Record(policies.UpdatePost)).
 		Operation(enum.FormOperationEdit.String()).
 		TabHidden()
 }
@@ -31,7 +31,7 @@ func Edit(d driver.IDriver[models.Post]) *pages.PanelFormRecordPage[models.Post]
 // page, for the users policies.UpdatePost allows.
 func EditButton(edit *pages.PanelFormRecordPage[models.Post]) *page.HeaderRecordAction[models.Post] {
 	return page.NewHeaderRecordAction[models.Post]("Edit").
-		Can(iridiumlaravel.Record(policies.UpdatePost)).
+		Authorize(iridiumlaravel.Record(policies.UpdatePost)).
 		Callback(func(ctx *ctxpanel.PanelPageRecord[models.Post]) error {
 			url, err := edit.URL(ctx.Request) // {id} comes from the view page's route
 			if err != nil {

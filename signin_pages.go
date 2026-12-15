@@ -85,7 +85,8 @@ func (s *signIn) render(r *web.Request, panelPath, notice string, status int) *w
 	if remember, ok := r.Session().OldInput("remember"); ok {
 		page.Remember = remember != nil && remember != false && remember != "" && remember != "0"
 	}
-	ctx := context.WithValue(r.Context(), ctxkeys.PanelPath, panelPath)
+	// The page renders with the app's settings (its name and icon, its assets).
+	ctx := context.WithValue(appContext(r.Context()), ctxkeys.PanelPath, panelPath)
 	var html strings.Builder
 	if err := page.Component().Render(ctx, &html); err != nil {
 		return web.Fail(fmt.Errorf("iridium: rendering the sign-in page: %w", err))

@@ -36,8 +36,8 @@ templ (p Page) Component() {
 	@root.Root() {
 		<div data-login-container data-iridium-laravel-sign-in>
 			<div data-login-brand>
-				@config.Config.AppIcon.Component()
-				<span>{ config.Config.AppName }</span>
+				@config.From(ctx).AppIcon.Component()
+				<span>{ config.From(ctx).AppName }</span>
 			</div>
 			<div data-login-card>
 				<div data-login-header>

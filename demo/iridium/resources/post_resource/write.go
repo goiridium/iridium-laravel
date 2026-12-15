@@ -30,6 +30,9 @@ type Draft struct {
 	Body  string
 }
 
+// storePosts checks the Write page with posts.StorePosts.
+var storePosts = laravelrules.For[Drafts, posts.StorePosts]()
+
 // Write writes several posts at once, each checked by posts.StorePost's
 // rules: a message lands on the row it is about.
 func Write() *pages.PanelFormPage[Drafts] {
@@ -41,11 +44,11 @@ func Write() *pages.PanelFormPage[Drafts] {
 		}).
 		Schema(
 			repeater.NewRepeater[Drafts]("Posts").Schema(
-				fields.NewInput[Drafts]("Title").Required().MaxLength(255),
-				fields.NewTextArea[Drafts]("Body").Required(),
+				fields.NewInput[Drafts]("Title").Required().MaxLength(255).Rules(storePosts.Rule()),
+				fields.NewTextArea[Drafts]("Body").Required().Rules(storePosts.Rule()),
 			),
 		).
-		Validate(laravelrules.ValidateWith[Drafts, posts.StorePosts]()).
+		BeforeAction(storePosts.Rest).
 		Action(func(ctx *ctxform.FormSubmit[Drafts]) error {
 			drafts, err := ctx.FormModel()
 			if err != nil {
@@ -67,5 +70,5 @@ func Write() *pages.PanelFormPage[Drafts] {
 		})
 	return pages.NewPanelFormPage[Drafts]("Write", "write", f).
 		Title("Write posts").
-		CanAccess(iridiumlaravel.Page(policies.CreatePost()))
+		Authorize(iridiumlaravel.Page(policies.CreatePost()))
 }
