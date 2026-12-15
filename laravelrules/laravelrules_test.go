@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,8 +22,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"github.com/goiridium/iridium/core/context/ctxform"
 	"github.com/goiridium/iridium/core/context/ctxrules"
-	"github.com/goiridium/iridium/core/form"
 
 	iridiumlaravel "github.com/goiridium/iridium-laravel"
 )
@@ -108,44 +109,90 @@ func TestGoPathFollowsJSONNames(t *testing.T) {
 
 func noPrepare(*storeOrder) error { return nil }
 
-func noHalt(msg string) error { return errors.New("halted: " + msg) }
+// run is a Form's messages for m, as its Rule and Rest see them.
+func run[M, F any](ctx context.Context, v *Form[M, F], m *M, prepare func(*F) error) (map[string][]string, error) {
+	f, err := v.fillFrom(m, prepare)
+	if err != nil {
+		return nil, err
+	}
+	return check(ctx, f)
+}
 
-// Laravel's messages land on the Iridium fields of the same Go path; one
-// for a field the model hasn't keeps its own path, which no Iridium field
-// owns.
-func TestCheckerPutsLaravelsMessagesOnIridiumsFields(t *testing.T) {
-	var c checker[order, storeOrder]
+// Laravel's messages are keyed by the Go path of the Iridium field each is
+// for; one for a field the model hasn't keeps its own path, which no Iridium
+// field owns, so Rest shows it.
+func TestFormKeysLaravelsMessagesByIridiumsPaths(t *testing.T) {
+	v := For[order, storeOrder]()
 	m := order{Title: "far too long", Count: 9, Items: []orderItem{{Name: "ok"}, {Name: "too long"}}}
-	err := c.check(context.Background(), &m, noPrepare, noHalt)
-	var errs form.FieldErrors
-	if !errors.As(err, &errs) {
-		t.Fatalf("check returned %v, want field errors", err)
+	got, err := run(context.Background(), v, &m, noPrepare)
+	if err != nil {
+		t.Fatal(err)
 	}
 	want := map[string][]string{
 		"Title":         {"The title field must not be greater than 5 characters."},
 		"Count":         {"The count field must not be greater than 3."},
 		"Items[1].Name": {"The items.1.name field must not be greater than 3 characters."},
 	}
-	if !reflect.DeepEqual(map[string][]string(errs), want) {
-		t.Errorf("errors %v, want %v", errs, want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("messages %v, want %v", got, want)
 	}
 
 	// Map fills a field of another name: its message keeps the form
 	// struct's path.
-	c.mapFn = func(m *order, f *storeOrder) { f.Extra = m.Secret }
+	v = For[order, storeOrder](Map(func(m *order, f *storeOrder) { f.Extra = m.Secret }))
 	m = order{Title: "fine", Secret: "too long", Items: []orderItem{{Name: "ok"}}}
-	if err := c.check(context.Background(), &m, noPrepare, noHalt); !errors.As(err, &errs) || len(errs["Extra"]) != 1 || len(errs) != 1 {
-		t.Errorf("a mapped field's errors: %v", err)
+	if got, err := run(context.Background(), v, &m, noPrepare); err != nil || len(got["Extra"]) != 1 || len(got) != 1 {
+		t.Errorf("a mapped field's messages: %v, %v", got, err)
 	}
 
+	v = For[order, storeOrder]()
 	m = order{Title: "fine", Items: []orderItem{{Name: "ok"}}}
-	c.mapFn = nil
-	if err := c.check(context.Background(), &m, noPrepare, noHalt); err != nil {
-		t.Errorf("a valid order failed: %v", err)
+	if got, err := run(context.Background(), v, &m, noPrepare); err != nil || len(got) != 0 {
+		t.Errorf("a valid order: %v, %v", got, err)
 	}
 	stop := errors.New("no record")
-	if err := c.check(context.Background(), &m, func(*storeOrder) error { return stop }, noHalt); !errors.Is(err, stop) {
+	if _, err := run(context.Background(), v, &m, func(*storeOrder) error { return stop }); !errors.Is(err, stop) {
 		t.Errorf("a failing Prepare returned %v", err)
+	}
+}
+
+// The submitted values are read into the model by their Go paths.
+func TestReadValuesFillsTheModelByPath(t *testing.T) {
+	var m order
+	readValues(reflect.ValueOf(&m).Elem(), url.Values{
+		"Title":                {"t"},
+		"Count":                {"7"},
+		"Note":                 {"remember"},
+		"Items[1].Name":        {"b"},
+		"Items[0].Name":        {"a"},
+		"Secret":               {""},
+		"Unknown":              {"x"},
+		"Count[0]":             {"8"},
+		"Items[x].Name":        {"y"},
+		"Items[99999999].Name": {"far"},
+	})
+	if m.Title != "t" || m.Count != 7 || m.Note == nil || *m.Note != "remember" || m.Secret != "" {
+		t.Errorf("read %+v", m)
+	}
+	if !reflect.DeepEqual(m.Items, []orderItem{{Name: "a"}, {Name: "b"}}) {
+		t.Errorf("read rows %+v", m.Items)
+	}
+}
+
+// Rest stops a valid form with the messages no field showed, and with
+// Authorize, a denial's message.
+func TestRestHaltsWithWhatNoFieldShowed(t *testing.T) {
+	submit := func(values url.Values) *ctxform.FormSubmit[order] {
+		ctx := &ctxform.FormSubmit[order]{}
+		ctx.SetFormValuesOverride(values)
+		return ctx
+	}
+	v := For[order, storeOrder](Map(func(m *order, f *storeOrder) { f.Extra = m.Secret }))
+	if err := v.Rest(submit(url.Values{"Title": {"fine"}, "Secret": {"too long"}})); err == nil || !strings.Contains(err.Error(), "extra field") {
+		t.Errorf("a message no field shows: %v", err)
+	}
+	if err := v.Rest(submit(url.Values{"Title": {"fine"}})); err != nil {
+		t.Errorf("a valid form: %v", err)
 	}
 }
 
@@ -167,27 +214,24 @@ func (g *guarded) Authorize(*web.Request) error {
 }
 
 func TestAuthorizeRunsTheFormsAuthorize(t *testing.T) {
-	c := checker[order, guarded]{authorize: true}
-	m := order{Title: "t"}
-	if err := c.check(context.Background(), &m, func(*guarded) error { return nil }, noHalt); err == nil || !strings.Contains(err.Error(), "only the plugin's routes") {
+	if err := authorize(context.Background(), &guarded{}); err == nil || !strings.Contains(err.Error(), "only the plugin's routes") {
 		t.Errorf("without Laravel's request, Authorize returned %v", err)
 	}
-	// What the plugin's routes carry; a denial halts with its message.
+	// What the plugin's routes carry.
 	ctx := withWebRequest(t)
-	err := c.check(ctx, &m, func(*guarded) error { return nil }, noHalt)
-	if err == nil || err.Error() != "halted: Only editors may change this." {
-		t.Errorf("a denial returned %v", err)
+	if _, denied := errors.AsType[*auth.Denial](authorize(ctx, &guarded{})); !denied {
+		t.Error("a refused form wasn't denied")
 	}
-	if err := c.check(ctx, &m, func(g *guarded) error { g.allow = true; return nil }, noHalt); err != nil {
+	if err := authorize(ctx, &guarded{allow: true}); err != nil {
 		t.Errorf("an allowed form returned %v", err)
 	}
 }
 
-func TestValidateWithRefusesWhatItCantRun(t *testing.T) {
+func TestForRefusesWhatItCantRun(t *testing.T) {
 	type noRules struct{ Title string }
 	for name, build := range map[string]func(){
-		"a form struct without Rules()": func() { ValidateWith[order, noRules]() },
-		"another form's option":         func() { ValidateWith[order, storeOrder](Map(func(*order, *guarded) {})) },
+		"a form struct without Rules()": func() { For[order, noRules]() },
+		"another form's option":         func() { For[order, storeOrder](Map(func(*order, *guarded) {})) },
 	} {
 		func() {
 			defer func() {
@@ -242,15 +286,14 @@ func TestUniqueIgnoresTheRecordPrepareSets(t *testing.T) {
 	if err := model.Create(ctx, &stored); err != nil {
 		t.Fatal(err)
 	}
-	var c checker[article, storeArticle]
+	v := For[article, storeArticle]()
 	create := article{Title: "Taken"}
-	var errs form.FieldErrors
-	if err := c.check(ctx, &create, func(*storeArticle) error { return nil }, noHalt); !errors.As(err, &errs) || len(errs["Title"]) != 1 {
-		t.Errorf("a new article with a taken title: %v", err)
+	if got, err := run(ctx, v, &create, func(*storeArticle) error { return nil }); err != nil || len(got["Title"]) != 1 {
+		t.Errorf("a new article with a taken title: %v, %v", got, err)
 	}
 	edit := stored
-	if err := c.check(ctx, &edit, func(f *storeArticle) error { f.editing = &stored; return nil }, noHalt); err != nil {
-		t.Errorf("editing the article that has the title: %v", err)
+	if got, err := run(ctx, v, &edit, func(f *storeArticle) error { f.editing = &stored; return nil }); err != nil || len(got) != 0 {
+		t.Errorf("editing the article that has the title: %v, %v", got, err)
 	}
 }
 

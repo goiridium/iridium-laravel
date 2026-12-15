@@ -24,6 +24,8 @@ import (
 	"github.com/goiridium/iridium/i18n"
 	"github.com/goiridium/iridium/network/routes"
 	"github.com/goiridium/iridium/network/sse"
+
+	"github.com/goiridium/iridium-laravel/internal/requestmemo"
 )
 
 // handler serves Iridium's mux on Laravel's router.
@@ -44,7 +46,7 @@ type handler struct {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.closeStreamsOnShutdown(r)
 	boundBody(w, r, h.readTimeout)
-	ctx := context.WithValue(r.Context(), iridiumRequest{}, true)
+	ctx := requestmemo.With(context.WithValue(r.Context(), iridiumRequest{}, true))
 	if trace.SpanFromContext(ctx).IsRecording() {
 		if name, ok := h.spanName(r); ok {
 			var span tracing.Span
