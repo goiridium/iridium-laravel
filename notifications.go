@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"strconv"
 	"time"
 
 	"go.laravel.com/auth"
@@ -15,7 +14,6 @@ import (
 	lnotification "go.laravel.com/notification"
 	"go.laravel.com/schema"
 
-	"github.com/goiridium/iridium/core/auth/user"
 	"github.com/goiridium/iridium/core/notification"
 )
 
@@ -28,9 +26,8 @@ const NotificationsTable = "iridium_notifications"
 // user's inbox with notification.Send and a Message. Call it on the plugin
 // that builds the process's Iridium app.
 //
-// Iridium code persists with Notification.PersistContext and the request's
-// or job's context; Notification.Persist has no context to reach the
-// database with, and fails.
+// Iridium code persists with Notification.Persist and the request's
+// context, or in a job a context carrying the app (Plugin.App().Context).
 func (p *Plugin) Notifications() *Plugin {
 	p.inbox = true
 	return p
@@ -39,7 +36,7 @@ func (p *Plugin) Notifications() *Plugin {
 var notificationsMigration = db.Migration{Name: "2026_12_10_000001_create_iridium_notifications_table", Run: func(ctx context.Context) error {
 	return schema.Create(ctx, NotificationsTable, func(table *schema.Blueprint) {
 		table.String("id").Length(36).Primary()
-		table.BigInteger("user_id")
+		table.String("user_id").Length(191)
 		table.String("title")
 		table.Text("description")
 		table.String("type").Length(32)
@@ -56,24 +53,19 @@ func inboxCentre() notification.PersistedCentre {
 	return notification.NewPersistedCentre[*notification.Record](inboxStore{}, func() *notification.Record { return &notification.Record{} })
 }
 
-var errInboxUnbound = errors.New("iridium: the notification inbox reaches the database through a context: use Notification.PersistContext, or send a Message through Laravel")
-
 // inboxStore keeps the inbox in NotificationsTable, through the database
-// of the context Iridium binds: the request's, or the job's.
-type inboxStore struct{ ctx context.Context }
+// of the context Iridium passes: the request's, or the job's.
+type inboxStore struct{}
 
-// WithContext implements notification.StoreBinder.
-func (s inboxStore) WithContext(ctx context.Context) notification.PersistedStore[*notification.Record] {
-	return inboxStore{ctx: ctx}
-}
+var _ notification.PersistedStore[*notification.Record] = inboxStore{}
 
-// run runs fn in the store's context, turning Laravel's panics (a context
-// with no database) into errors.
-func (s inboxStore) run(fn func(ctx context.Context) error) (err error) {
-	if s.ctx == nil {
-		return errInboxUnbound
+// run runs fn in ctx, turning Laravel's panics (a context with no
+// database) into errors.
+func run(ctx context.Context, fn func(ctx context.Context) error) (err error) {
+	if ctx == nil {
+		return errors.New("iridium: notification inbox: no context")
 	}
-	if err := s.ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	defer func() {
@@ -86,18 +78,18 @@ func (s inboxStore) run(fn func(ctx context.Context) error) (err error) {
 		}
 		err = fmt.Errorf("iridium: notification inbox: %v", r)
 	}()
-	return fn(s.ctx)
+	return fn(ctx)
 }
 
-func mine(userID uint) *db.Query {
-	return db.Table(NotificationsTable).WhereEq("user_id", int64(userID))
+func mine(userID string) *db.Query {
+	return db.Table(NotificationsTable).WhereEq("user_id", userID)
 }
 
-func (s inboxStore) Create(record *notification.Record) error {
-	return s.CreateMany([]*notification.Record{record})
+func (s inboxStore) Create(ctx context.Context, record *notification.Record) error {
+	return s.CreateMany(ctx, []*notification.Record{record})
 }
 
-func (s inboxStore) CreateMany(records []*notification.Record) error {
+func (inboxStore) CreateMany(ctx context.Context, records []*notification.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -112,17 +104,17 @@ func (s inboxStore) CreateMany(records []*notification.Record) error {
 			readAt = r.ReadAt.UTC()
 		}
 		rows = append(rows, db.Values{
-			"id": r.ID, "user_id": int64(r.UserID), "title": r.Title, "description": r.Description,
+			"id": r.ID, "user_id": r.UserID, "title": r.Title, "description": r.Description,
 			"type": r.Type, "actions": string(actions), "created_at": r.CreatedAt.UTC(), "read_at": readAt,
 		})
 	}
-	return s.run(func(ctx context.Context) error { return db.Table(NotificationsTable).Insert(ctx, rows...) })
+	return run(ctx, func(ctx context.Context) error { return db.Table(NotificationsTable).Insert(ctx, rows...) })
 }
 
 // inboxRow is a row of NotificationsTable.
 type inboxRow struct {
 	ID          string     `json:"id"`
-	UserID      int64      `json:"user_id"`
+	UserID      string     `json:"user_id"`
 	Title       string     `json:"title"`
 	Description string     `json:"description"`
 	Type        string     `json:"type"`
@@ -137,13 +129,13 @@ func (r inboxRow) record() (*notification.Record, error) {
 		return nil, fmt.Errorf("iridium: notification %s's actions: %w", r.ID, err)
 	}
 	return &notification.Record{
-		ID: r.ID, UserID: uint(r.UserID), Title: r.Title, Description: r.Description, Type: r.Type,
+		ID: r.ID, UserID: r.UserID, Title: r.Title, Description: r.Description, Type: r.Type,
 		CreatedAt: r.CreatedAt, ReadAt: r.ReadAt, Actions: actions,
 	}, nil
 }
 
-func (s inboxStore) List(userID uint, limit int) (records []*notification.Record, err error) {
-	err = s.run(func(ctx context.Context) error {
+func (inboxStore) List(ctx context.Context, userID string, limit int) (records []*notification.Record, err error) {
+	err = run(ctx, func(ctx context.Context) error {
 		rows, err := mine(userID).OrderByDesc("created_at").Limit(limit).Get[inboxRow](ctx)
 		if err != nil {
 			return err
@@ -161,8 +153,8 @@ func (s inboxStore) List(userID uint, limit int) (records []*notification.Record
 	return records, err
 }
 
-func (s inboxStore) Get(userID uint, id string) (record *notification.Record, err error) {
-	err = s.run(func(ctx context.Context) error {
+func (inboxStore) Get(ctx context.Context, userID string, id string) (record *notification.Record, err error) {
+	err = run(ctx, func(ctx context.Context) error {
 		row, err := mine(userID).WhereEq("id", id).First[inboxRow](ctx)
 		if db.IsNotFound(err) {
 			return notification.ErrPersistedNotificationNotFound
@@ -176,8 +168,8 @@ func (s inboxStore) Get(userID uint, id string) (record *notification.Record, er
 	return record, err
 }
 
-func (s inboxStore) Count(userID uint) (n int64, err error) {
-	err = s.run(func(ctx context.Context) error {
+func (inboxStore) Count(ctx context.Context, userID string) (n int64, err error) {
+	err = run(ctx, func(ctx context.Context) error {
 		count, err := mine(userID).Count(ctx)
 		n = int64(count)
 		return err
@@ -185,8 +177,8 @@ func (s inboxStore) Count(userID uint) (n int64, err error) {
 	return n, err
 }
 
-func (s inboxStore) UnreadCount(userID uint) (n int64, err error) {
-	err = s.run(func(ctx context.Context) error {
+func (inboxStore) UnreadCount(ctx context.Context, userID string) (n int64, err error) {
+	err = run(ctx, func(ctx context.Context) error {
 		count, err := mine(userID).WhereNull("read_at").Count(ctx)
 		n = int64(count)
 		return err
@@ -194,29 +186,29 @@ func (s inboxStore) UnreadCount(userID uint) (n int64, err error) {
 	return n, err
 }
 
-func (s inboxStore) MarkRead(userID uint, id string, readAt time.Time) error {
-	return s.run(func(ctx context.Context) error {
+func (inboxStore) MarkRead(ctx context.Context, userID string, id string, readAt time.Time) error {
+	return run(ctx, func(ctx context.Context) error {
 		n, err := mine(userID).WhereEq("id", id).Update(ctx, db.Values{"read_at": readAt.UTC()})
 		return changed(n, err)
 	})
 }
 
-func (s inboxStore) MarkAllRead(userID uint, readAt time.Time) error {
-	return s.run(func(ctx context.Context) error {
+func (inboxStore) MarkAllRead(ctx context.Context, userID string, readAt time.Time) error {
+	return run(ctx, func(ctx context.Context) error {
 		_, err := mine(userID).WhereNull("read_at").Update(ctx, db.Values{"read_at": readAt.UTC()})
 		return err
 	})
 }
 
-func (s inboxStore) Delete(userID uint, id string) error {
-	return s.run(func(ctx context.Context) error {
+func (inboxStore) Delete(ctx context.Context, userID string, id string) error {
+	return run(ctx, func(ctx context.Context) error {
 		n, err := mine(userID).WhereEq("id", id).Delete(ctx)
 		return changed(n, err)
 	})
 }
 
-func (s inboxStore) DeleteAll(userID uint) error {
-	return s.run(func(ctx context.Context) error {
+func (inboxStore) DeleteAll(ctx context.Context, userID string) error {
+	return run(ctx, func(ctx context.Context) error {
 		_, err := mine(userID).Delete(ctx)
 		return err
 	})
@@ -270,49 +262,44 @@ func (m Message) Validate() error {
 }
 
 // NotificationChannel is the "iridium" notification channel, which
-// Notifications registers. It delivers a Message to a notifiable whose
-// AuthIdentifier is a user's ID in the panels, and skips any other.
+// Notifications registers. It delivers a Message to the user of the panels
+// whose ID is the notifiable's AuthIdentifier.
 func NotificationChannel() lnotification.Channel {
 	return lnotification.NewChannel("iridium", inboxRoute, deliver)
 }
 
-func inboxRoute(notifiable auth.Authenticatable) uint {
-	id, err := strconv.ParseUint(notifiable.AuthIdentifier(), 10, 0)
-	if err != nil {
-		return 0
-	}
-	return uint(id)
+func inboxRoute(notifiable auth.Authenticatable) string {
+	return notifiable.AuthIdentifier()
 }
 
-// deliver sends m to user userID's inbox, pages or both.
-func deliver(ctx context.Context, userID uint, m Message) error {
+// deliver sends m to user userID's inbox, pages or both, through the
+// process's app.
+func deliver(ctx context.Context, userID string, m Message) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
+	if userID == "" {
+		return nil
+	}
+	ctx = appContext(ctx)
 	n := notification.New(m.Title).Type(notification.NotificationType(cmp.Or(m.Type, string(notification.Info))))
 	if m.Description != "" {
 		n.Description(m.Description)
 	}
 	to := recipient(userID)
 	if m.Inbox {
-		if err := n.PersistContext(ctx, to); err != nil {
-			return fmt.Errorf("iridium: a Message to user %d's inbox: %w", userID, err)
+		if err := n.Persist(ctx, to); err != nil {
+			return fmt.Errorf("iridium: a Message to user %s's inbox: %w", userID, err)
 		}
 	}
 	if m.Toast {
-		n.SendTo(to)
+		n.SendTo(ctx, to)
 	}
 	return relayNow(ctx)
 }
 
 // recipient is a user of the panels known only by ID, which is all the
 // inbox and toasts read: a toast shows in the app's locale and position.
-type recipient uint
+type recipient string
 
-var errRecipientOnly = errors.New("iridium: a notification's recipient is no user to look up")
-
-func (r recipient) GetID() uint                              { return uint(r) }
-func (recipient) GetIdentifier() string                      { return "" }
-func (recipient) GetPasswordHash() string                    { return "" }
-func (recipient) GetByID(uint) (user.IUser, error)           { return nil, errRecipientOnly }
-func (recipient) GetByIdentifier(string) (user.IUser, error) { return nil, errRecipientOnly }
+func (r recipient) GetID() string { return string(r) }

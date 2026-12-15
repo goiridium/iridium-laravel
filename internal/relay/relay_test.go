@@ -66,7 +66,7 @@ func TestAServerDeliversWhatAnotherProcessSent(t *testing.T) {
 	worker, server := newProcess(), newProcess()
 	must(t, server.Poll(ctx))
 
-	user := sse.Envelope{Content: `{"type":"notify","payload":"yours"}`, Key: "\x00a", UserID: 7, Panel: "/admin"}
+	user := sse.Envelope{Content: `{"type":"notify","payload":"yours"}`, Key: "\x00a", UserID: "7", Panel: "/admin"}
 	worker.Publish(user)
 	worker.Publish(refresh("posts"))
 	must(t, worker.Flush(ctx))

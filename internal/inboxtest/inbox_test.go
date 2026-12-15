@@ -32,7 +32,6 @@ import (
 	"go.laravel.com/workflow"
 
 	iconfig "github.com/goiridium/iridium/config"
-	"github.com/goiridium/iridium/core/auth/user"
 	"github.com/goiridium/iridium/core/context/ctxbase"
 	"github.com/goiridium/iridium/core/iridium"
 	inotification "github.com/goiridium/iridium/core/notification"
@@ -165,12 +164,17 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) *iridium.IridiumAp
 	return iridium.NewApp(cfg).RegisterPanels(p)
 }
 
+// served is the plugin of the latest serve, whose App is the process's.
+var served *iridiumlaravel.Plugin
+
 func serve(t *testing.T, with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
+	plugin := iridiumlaravel.New(adminApp).SignInWithLaravel[User]().Notifications()
+	served = plugin
 	options := laravel.Options{
 		Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(auth.Session[User]{}) },
 		Migrations: migrations,
-		Packages:   []laravel.Package{iridiumlaravel.New(adminApp).SignInWithLaravel[User]().Notifications()},
+		Packages:   []laravel.Package{plugin},
 		Jobs:       []any{stamp{}},
 		Workflows:  []any{flow{}},
 		Features:   []feature.Definition{exports},
@@ -209,7 +213,7 @@ func inbox(t *testing.T, client *laraveltest.Client, u User) []string {
 		Title string `json:"title"`
 		Type  string `json:"type"`
 	}
-	rows, err := db.Table(iridiumlaravel.NotificationsTable).WhereEq("user_id", u.ID).OrderBy("created_at").Get[row](client.Context())
+	rows, err := db.Table(iridiumlaravel.NotificationsTable).WhereEq("user_id", strconv.FormatInt(u.ID, 10)).OrderBy("created_at").Get[row](client.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,12 +233,13 @@ type broadcasts struct {
 func capture(t *testing.T) *broadcasts {
 	t.Helper()
 	got := &broadcasts{}
-	sse.GlobalBroker.Relay(func(e sse.Envelope) {
+	broker := served.App().Broker()
+	broker.Relay(func(e sse.Envelope) {
 		got.mu.Lock()
 		got.got = append(got.got, e)
 		got.mu.Unlock()
 	})
-	t.Cleanup(func() { sse.GlobalBroker.Relay(nil) })
+	t.Cleanup(func() { broker.Relay(nil) })
 	return got
 }
 
@@ -252,8 +257,8 @@ func (b *broadcasts) take() []string {
 		}
 		_ = json.Unmarshal([]byte(e.Content), &m)
 		switch {
-		case e.UserID != 0:
-			out = append(out, fmt.Sprintf("user %d: %s", e.UserID, cmpOr(m.Event, m.Type, e.Key)))
+		case e.UserID != "":
+			out = append(out, fmt.Sprintf("user %s: %s", e.UserID, cmpOr(m.Event, m.Type, e.Key)))
 		default:
 			out = append(out, "refresh "+strings.TrimPrefix(e.Key, "sync-"))
 		}
@@ -348,18 +353,18 @@ func TestAMessageSaysWhatAndWhere(t *testing.T) {
 	}
 }
 
-// Iridium's own Persist has no context to reach the database with; its
-// PersistContext does.
-func TestIridiumCodePersistsWithAContext(t *testing.T) {
+// Iridium code persists in a context that carries the app: a request's, or
+// the app's Context in a job.
+func TestIridiumCodePersistsWithTheAppsContext(t *testing.T) {
 	client := serve(t)
 	ada := createUser(t, client, "Ada")
-	if err := inotification.New("Without a context").Persist(iridiumUser(ada)); err == nil {
-		t.Error("Persist without a context stored it")
+	if err := inotification.New("Without the app").Persist(client.Context(), iridiumUser(ada)); !errors.Is(err, inotification.ErrPersistedNotificationsDisabled) {
+		t.Errorf("Persist without the app's context: %v", err)
 	}
-	if err := inotification.New("With one").Warning().PersistContext(client.Context(), iridiumUser(ada)); err != nil {
+	if err := inotification.New("With it").Warning().Persist(served.App().Context(client.Context()), iridiumUser(ada)); err != nil {
 		t.Fatal(err)
 	}
-	if got := inbox(t, client, ada); !slices.Equal(got, []string{"warning: With one"}) {
+	if got := inbox(t, client, ada); !slices.Equal(got, []string{"warning: With it"}) {
 		t.Errorf("Ada's inbox: %q", got)
 	}
 }
@@ -367,13 +372,7 @@ func TestIridiumCodePersistsWithAContext(t *testing.T) {
 // iridiumUser is a user of the panels known by ID.
 type iridiumUser User
 
-func (u iridiumUser) GetID() uint                      { return uint(u.ID) }
-func (u iridiumUser) GetIdentifier() string            { return u.Email }
-func (u iridiumUser) GetPasswordHash() string          { return "" }
-func (u iridiumUser) GetByID(uint) (user.IUser, error) { return nil, errors.New("no lookups") }
-func (u iridiumUser) GetByIdentifier(string) (user.IUser, error) {
-	return nil, errors.New("no lookups")
-}
+func (u iridiumUser) GetID() string { return strconv.FormatInt(u.ID, 10) }
 
 func TestABatchTellsWhoStartedItHowItEnded(t *testing.T) {
 	client := serve(t)
@@ -382,7 +381,7 @@ func TestABatchTellsWhoStartedItHowItEnded(t *testing.T) {
 	got := capture(t)
 
 	_, err := iridiumlaravel.DispatchBatch(ctx, "Stamp", []any{stamp{Name: "a"}, stamp{Name: "b"}}, iridiumlaravel.Done{
-		UserID: uint(ada.ID), Title: "Stamped 2", Refresh: []string{"stamped"},
+		UserID: strconv.FormatInt(ada.ID, 10), Title: "Stamped 2", Refresh: []string{"stamped"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +402,7 @@ func TestABatchTellsWhoStartedItHowItEnded(t *testing.T) {
 
 	// The sync queue runs the batch at once, and returns its failure.
 	_, _ = iridiumlaravel.DispatchBatch(ctx, "Stamp again", []any{stamp{Fail: true}}, iridiumlaravel.Done{
-		UserID: uint(ada.ID), Title: "Never", Refresh: []string{"stamped"},
+		UserID: strconv.FormatInt(ada.ID, 10), Title: "Never", Refresh: []string{"stamped"},
 	})
 	if inboxed := inbox(t, client, ada); !slices.Contains(inboxed, "danger: Stamp again failed") || slices.Contains(inboxed, "success: Never") {
 		t.Errorf("Ada's inbox after a failed batch: %q", inboxed)
@@ -429,10 +428,10 @@ func TestAWorkflowTellsWhoStartedItHowItEnded(t *testing.T) {
 	ctx := client.Context()
 	got := capture(t)
 
-	if _, err := iridiumlaravel.StartWorkflow(ctx, flow{}, iridiumlaravel.Done{UserID: uint(ada.ID), Title: "Flowed", Refresh: []string{"flows"}}); err != nil {
+	if _, err := iridiumlaravel.StartWorkflow(ctx, flow{}, iridiumlaravel.Done{UserID: strconv.FormatInt(ada.ID, 10), Title: "Flowed", Refresh: []string{"flows"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := iridiumlaravel.StartWorkflow(ctx, flow{Fail: true}, iridiumlaravel.Done{UserID: uint(ada.ID), Title: "Never", Failed: "The flow broke"}); err != nil {
+	if _, err := iridiumlaravel.StartWorkflow(ctx, flow{Fail: true}, iridiumlaravel.Done{UserID: strconv.FormatInt(ada.ID, 10), Title: "Never", Failed: "The flow broke"}); err != nil {
 		t.Fatal(err)
 	}
 	work(t, client)
@@ -481,13 +480,13 @@ func TestQueuedWorkTellsItsUserOnceAWorkerHasRunIt(t *testing.T) {
 	ada := createUser(t, client, "Ada")
 	ctx := client.Context()
 
-	if _, err := iridiumlaravel.DispatchBatch(ctx, "Stamp", []any{stamp{Name: "a"}}, iridiumlaravel.Done{UserID: uint(ada.ID), Title: "Stamped"}); err != nil {
+	if _, err := iridiumlaravel.DispatchBatch(ctx, "Stamp", []any{stamp{Name: "a"}}, iridiumlaravel.Done{UserID: strconv.FormatInt(ada.ID, 10), Title: "Stamped"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := iridiumlaravel.DispatchBatch(ctx, "Break", []any{stamp{Fail: true}}, iridiumlaravel.Done{UserID: uint(ada.ID), Title: "Never"}); err != nil {
+	if _, err := iridiumlaravel.DispatchBatch(ctx, "Break", []any{stamp{Fail: true}}, iridiumlaravel.Done{UserID: strconv.FormatInt(ada.ID, 10), Title: "Never"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := iridiumlaravel.StartWorkflow(ctx, flow{}, iridiumlaravel.Done{UserID: uint(ada.ID), Title: "Flowed"}); err != nil {
+	if _, err := iridiumlaravel.StartWorkflow(ctx, flow{}, iridiumlaravel.Done{UserID: strconv.FormatInt(ada.ID, 10), Title: "Flowed"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := inbox(t, client, ada); len(got) != 0 {

@@ -18,9 +18,9 @@ import (
 // their inbox (with Plugin.Notifications) and as a toast, and which
 // components refresh.
 type Done struct {
-	// UserID is the user of the panels to tell, such as the one who started
-	// the work; 0 tells nobody.
-	UserID uint `json:"user_id"`
+	// UserID is the ID of the user of the panels to tell, such as the one
+	// who started the work (their GetID); "" tells nobody.
+	UserID string `json:"user_id,omitempty"`
 	// Title tells them the work succeeded, such as "Published 12 posts".
 	Title string `json:"title"`
 	// Failed tells them it failed; the default names the batch or workflow.
@@ -108,12 +108,12 @@ func runEnded(ctx context.Context, id workflow.RunID, name string, ok bool) erro
 // done's components.
 func finished(ctx context.Context, done Done, ok bool, name string) error {
 	var tell error
-	if done.UserID != 0 {
+	if done.UserID != "" {
 		m := Message{Title: done.Title, Type: string(notification.Success), Toast: true}
 		if !ok {
 			m = Message{Title: cmp.Or(done.Failed, cmp.Or(name, "The work")+" failed"), Type: string(notification.Danger), Toast: true}
 		}
-		m.Inbox = notification.GetPersistedCentre() != nil
+		m.Inbox = notification.CentreFrom(appContext(ctx)) != nil
 		if m.Title != "" {
 			tell = deliver(ctx, done.UserID, m)
 		}
