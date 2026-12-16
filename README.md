@@ -155,8 +155,8 @@ post_resource.New(posts)
 scope from the request, for example from `models.CurrentUser(ctx)`. `Saves` registers a relationship the post's form
 edits.
 
-- A model is a Laravel model: a struct with an `ID` field, whose relationships are `model`-tagged fields. Iridium's
-  names map to Laravel's: the field `CountryCode` is the column `country_code`, and `Author.Name` loads `author`.
+- A model is a Laravel model: a struct with an `ID` field, whose relationships are `model`-tagged fields, with or
+  without the `model.Model` embed. Iridium's names map to Laravel's: the field `CountryCode` is the column `country_code`, and `Author.Name` loads `author`.
 - Queries run on the database the context carries: on a request, the app's, which Laravel sets on every request.
   `On(conn)` binds the driver for code outside one, and still joins a transaction the context carries.
 - Filters, search and sorts on columns work as `gormdriver`'s do: a filter compares a field in its own type, and the

@@ -17,11 +17,15 @@ import (
 )
 
 type Author struct {
+	model.Model
+
 	ID   uint
 	Name string
 }
 
 type Post struct {
+	model.Model
+
 	ID        uint
 	Title     string
 	Slug      string
@@ -34,6 +38,8 @@ type Post struct {
 }
 
 type Comment struct {
+	model.Model
+
 	ID       uint
 	PostID   uint
 	Body     string
@@ -42,6 +48,8 @@ type Comment struct {
 }
 
 type Summary struct {
+	model.Model
+
 	ID     uint
 	PostID uint
 	Text   string
@@ -180,6 +188,20 @@ func TestLoadsRelationships(t *testing.T) {
 	must(t, err)
 	if len(found) != 1 || found[0].Author == nil {
 		t.Errorf("FindByIDs: %+v", found)
+	}
+
+	// model.Model tells a missing author from one the read didn't ask for.
+	orphan := Post{Title: "No author"}
+	must(t, model.Create(conn.Context(ctx), &orphan))
+	asked, err := posts.FindByID(ctx, fmt.Sprint(orphan.ID), "Author")
+	must(t, err)
+	if asked.Author != nil || !asked.RelationLoaded("author") {
+		t.Errorf("a missing author that was asked for: %+v, loaded %t", asked.Author, asked.RelationLoaded("author"))
+	}
+	unasked, err := posts.FindByID(ctx, fmt.Sprint(orphan.ID))
+	must(t, err)
+	if unasked.RelationLoaded("author") {
+		t.Error("an author the read didn't ask for is marked as loaded")
 	}
 }
 
