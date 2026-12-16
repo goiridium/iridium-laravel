@@ -85,7 +85,8 @@ func NameAsLogin() SignInOption {
 // which auth.Authenticate sends to "login" and saves as the page to return
 // to; the app's login handler ends with auth.RedirectIntended (or
 // auth.RedirectIntendedRoute), and /_iridium/login returns the user to the
-// page. Throttling sign-ins is then the app's login handler's job.
+// page. Throttling sign-ins is then the app's login handler's job:
+// auth.AttemptThrottled does it.
 func UseAppLogin() SignInOption {
 	return func(s *signIn) { s.appLogin = true }
 }
