@@ -200,13 +200,14 @@ Form(d).BeforeAction(storePost.Rest).Schema(
 
 The submitted values are read into the model by Go path, each decoded by the Iridium field there
 (`ctxrules.Value`: a time in the field's zone), copied into the form struct field by field of the same Go
-name, and Laravel's validator runs its `Rules` once per request, however many fields ask. Each field's `Rule` shows
-the messages for its own Go path (`items.1.name` is `Items[1].Name`), as the user types and on submit. `Rest`, run
-before the action, halts the submit with the messages no field showed. `Map` fills fields whose names differ,
-`Prepare` sets what the rules need besides the values (such as the record an edit saves, so `Unique` ignores it), and
-`Authorize` runs the form struct's authorization, in `Rest` only. One field's
-rules, checked as the user types, are `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title",
-rule.Max(255)))`.
+name, and Laravel's validator runs its `Rules`. Each field's `Rule` shows the messages for its own Go path
+(`items.1.name` is `Items[1].Name`). A submit runs every rule once, however many fields ask. On a form with live
+fields, a change to one checks the fields the user has changed so far, and runs only their rules: another field's
+`Unique` doesn't query each time. `Rest`, run before the action, halts the submit with the messages no field showed.
+
+`Map` fills fields whose names differ, `Prepare` sets what the rules need besides the values (such as the record an
+edit saves, so `Unique` ignores it), and `Authorize` runs the form struct's authorization, in `Rest` only. One field's
+rules, without a form struct, are `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`.
 
 ## Files
 

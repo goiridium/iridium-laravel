@@ -158,9 +158,11 @@ The plugin is ported on `claude/iridium-core-redesign`, unbuilt and untested whi
   (D10).
 - `laravelfiles` is a context-taking `files.FilePondDriver` (C7, C9); the relay runs on the app's broker (C10); the
   inbox stores by text user ID in the caller's context (C15).
-- `laravelrules.For` checks through field rules (C6), the form struct checked once per request and filled with each
-  field's own decoding (`ctxrules.Value`), and `Rest` as the form's `BeforeAction`. C5 was dropped. Fields are found by
-  their Go path through any layout (`ctxrules.PathOf`, Iridium v0.4.0-alpha.2).
+- `laravelrules.For` checks through field rules (C6), the form struct filled once per request with each field's own
+  decoding (`ctxrules.Value`), and `Rest` as the form's `BeforeAction`. C5 was dropped. Fields are found by their Go
+  path through any layout (`ctxrules.PathOf`, Iridium v0.4.0-alpha.2). A submit runs every rule once. A live check runs
+  the rules of the fields the user has changed (`validation.Input.Filter`, Laravel v0.4.0), their database rules
+  included, where Q12 wanted those on submit only.
 - `Allows`, `For`, `Page`, `Record`, `Row`, `Bulk` and `Feature` answer with Iridium's `(auth.Response, error)`,
   keeping a Laravel denial's message and status (C4's aim); an ability that fails is the error.
 - Callbacks and the flag and cache helpers return `(value, error)` (#90), and a builder returns `iridium.NewApp`'s

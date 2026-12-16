@@ -34,9 +34,9 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 ## Validation
 
-- A form runs the same rules as the Laravel handler, with the form struct from the handler package: `rules := laravelrules.For[models.Post, posts.StorePost](...)` once, then `.Rules(rules.Rule())` on each field the struct checks and `Form(d).BeforeAction(rules.Rest)`. The submitted values are read with each Iridium field's own decoding, copied into the form struct field by field of the same Go name and checked once per request; each field shows the messages for its own Go path, and `Rest` halts the submit with any message no field showed. Fields may sit in any layout (sections, grids, tabs): For finds each by its Go path.
+- A form runs the same rules as the Laravel handler, with the form struct from the handler package: `rules := laravelrules.For[models.Post, posts.StorePost](...)` once, then `.Rules(rules.Rule())` on each field the struct checks and `Form(d).BeforeAction(rules.Rest)`. The submitted values are read with each Iridium field's own decoding, copied into the form struct field by field of the same Go name and checked once per submit; each field shows the messages for its own Go path, and `Rest` halts the submit with any message no field showed. Fields may sit in any layout (sections, grids, tabs): For finds each by its Go path.
 - Options: `laravelrules.Map(func(m *models.Post, f *posts.StorePost) {...})` fills fields whose names differ (their messages show as the form's); `laravelrules.Prepare(func(ctx *ctxform.FormSubmit[models.Post], f *posts.StorePost) error {...})` sets what the rules need besides the values, such as the record an edit form saves, so `Unique` ignores it; `laravelrules.Authorize()` runs the form struct's authorization, in `Rest`.
-- One field's rules, checked as the user types: `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`. A database rule queries on every check, `For`'s rules included: the whole struct is checked each time a field is.
+- One field's rules, checked as the user types: `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`. A database rule queries each time its field is checked: on submit and, in a form with live fields, on every change once the user has changed that field. The same goes for `For`'s rules.
 
 ## Files
 
