@@ -15,6 +15,8 @@ import (
 // Post is a Laravel model, which the admin panel reads and writes through
 // laraveldriver, on Laravel's own database pool.
 type Post struct {
+	model.Model
+
 	ID        int64     `json:"id"`
 	UserID    *int64    `json:"user_id"`
 	Title     string    `json:"title"`
