@@ -381,7 +381,7 @@ func (s *signIn) routes(route *routing.Router) {
 		} else {
 			page.Name("iridium." + p.id + ".login")
 		}
-		route.Post(p.path+"/login", s.store(p.path))
+		route.Post(p.path+"/login", s.store(p.path)).Middleware(s.users.session())
 	}
 }
 
@@ -424,7 +424,7 @@ func (laravelUsers[U]) failed(ctx context.Context, login string, u account) {
 }
 
 // session is a request guard that signs no one in, so Laravel falls back to the
-// session's guard, which auth.Logout needs.
+// session's guard, which auth.Login and auth.Logout need.
 func (laravelUsers[U]) session() web.Middleware {
 	return auth.Via(func(*web.Request) (*U, error) { return nil, nil }).OrSession().Optional()
 }

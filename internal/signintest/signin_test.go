@@ -568,6 +568,10 @@ func TestARequestGuardSignsInToThePanels(t *testing.T) {
 	turnedAway := client.NewBrowser().WithHeader(proxyHeader, bob.Email)
 	turnedAway.Get("/admin/_test/user").AssertSee("iridium: guest")
 	turnedAway.Get("/admin/login").AssertForbidden().AssertSee("This account can't use this panel.")
+	// The form signs in to the session, but the proxy's user still comes
+	// first, so the page refuses them again.
+	expectLocation(t, signIn(t, turnedAway, "/admin/login", ada.Email, password), "/admin")
+	turnedAway.Get("/admin/login").AssertForbidden().AssertSee("This account can't use this panel.")
 }
 
 func TestLoggingOutOfAPanelEndsTheLaravelSession(t *testing.T) {
