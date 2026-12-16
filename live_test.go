@@ -274,6 +274,15 @@ func relayClient(t *testing.T, listeners ...laravel.Listener) *laraveltest.Clien
 	return liveClient(t, New(AdminApp).RelayDatabase(), listeners...)
 }
 
+// Laravel's event:list names the listeners the plugin adds to an app, so its
+// developer can tell whose they are.
+func TestEventListNamesThePluginsListeners(t *testing.T) {
+	list := liveClient(t, New(AdminApp)).Command("event:list").AssertSuccessful().AssertOutputMissing("Closure")
+	for _, name := range []string{"refreshDispatched", "runCompleted", "runFailed", "runCancelled"} {
+		list.AssertOutputContains("iridium-laravel." + name)
+	}
+}
+
 // The process writes what it sends to the relay table, at once where it runs
 // no ticks, and its servers deliver what the other processes wrote.
 func TestRelayDatabaseCarriesUpdatesBetweenProcesses(t *testing.T) {

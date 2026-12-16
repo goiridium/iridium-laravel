@@ -78,10 +78,10 @@ func Track[T any](recordFEID string, key func(T) string) []laravel.Listener {
 // The plugin listens for every Refresher, after the transaction commits.
 type Refresher interface{ IridiumRefresh() []string }
 
-// refresherListener refreshes what a dispatched Refresher names.
-var refresherListener = laravel.Listen(func(ctx context.Context, e Refresher) error {
+// refreshDispatched refreshes what a dispatched Refresher names.
+func refreshDispatched(ctx context.Context, e Refresher) error {
 	return reported(ctx, refresh(ctx, e.IridiumRefresh()))
-})
+}
 
 // Refresh refreshes the components these FEIDs name, as Live does, once
 // ctx's database transaction commits, or now outside one. Use it after

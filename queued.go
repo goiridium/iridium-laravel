@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 
-	laravel "go.laravel.com"
 	"go.laravel.com/queue"
 	"go.laravel.com/workflow"
 
@@ -75,19 +74,20 @@ func StartWorkflow(ctx context.Context, wf any, done Done) (workflow.RunID, erro
 	return workflow.Attribute(doneAttribute, string(encoded)).Start(ctx, wf)
 }
 
-// workflowListeners tell StartWorkflow's Done how its run ended.
-var workflowListeners = []laravel.Listener{
-	laravel.Listen(func(ctx context.Context, e workflow.RunCompleted) error {
-		return runEnded(ctx, e.RunID, e.Workflow, true)
-	}),
-	laravel.Listen(func(ctx context.Context, e workflow.RunFailed) error {
-		return runEnded(ctx, e.RunID, e.Workflow, false)
-	}),
-	laravel.Listen(func(ctx context.Context, e workflow.RunCancelled) error {
-		return runEnded(ctx, e.RunID, e.Workflow, false)
-	}),
+// runCompleted, runFailed and runCancelled listen for the end of a run.
+func runCompleted(ctx context.Context, e workflow.RunCompleted) error {
+	return runEnded(ctx, e.RunID, e.Workflow, true)
 }
 
+func runFailed(ctx context.Context, e workflow.RunFailed) error {
+	return runEnded(ctx, e.RunID, e.Workflow, false)
+}
+
+func runCancelled(ctx context.Context, e workflow.RunCancelled) error {
+	return runEnded(ctx, e.RunID, e.Workflow, false)
+}
+
+// runEnded tells StartWorkflow's Done how its run ended.
 func runEnded(ctx context.Context, id workflow.RunID, name string, ok bool) error {
 	info, found, err := workflow.Find(ctx, id)
 	if err != nil || !found {
