@@ -11,9 +11,15 @@ import (
 
 const postModel = `package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/model"
+)
 
 type Post struct {
+	model.Model
+
 	ID        int64     ` + "`json:\"id\"`" + `
 	UserID    *int64    ` + "`json:\"user_id\"`" + `
 	Title     string    ` + "`json:\"title\"`" + `
