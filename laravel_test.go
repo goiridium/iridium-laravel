@@ -1,18 +1,26 @@
 package iridiumlaravel_test
 
 import (
+	"bufio"
+	"encoding/base64"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -156,5 +164,54 @@ func TestIridiumSeesTheVisitorBehindATrustedProxy(t *testing.T) {
 		if !strings.HasPrefix(body, tc.want) {
 			t.Errorf("%s: Iridium saw %q, want %q", tc.name, strings.SplitN(body, "\n", 2)[0], strings.TrimSpace(tc.want))
 		}
+	}
+}
+
+// A client that sends a byte now and then never reaches Laravel's limit on a
+// body that stops arriving, SERVER_BODY_TIMEOUT, so Iridium's read timeout has
+// to end the request. The app serves a real connection, since a test client's
+// requests have none to set a deadline on.
+func TestABodyThatTricklesInIsCutOff(t *testing.T) {
+	app, err := laravel.New(laravel.Options{
+		Packages: []laravel.Package{iridiumlaravel.New(iridiumlaravel.AdminApp)},
+		Drivers:  []db.Driver{sqlite.Driver},
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV":             "testing",
+			"APP_KEY":             "base64:" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
+			"DATABASE_URL":        "sqlite:storage/test.sqlite",
+			"SERVER_BODY_TIMEOUT": "60",
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.Close() })
+	srv := httptest.NewServer(app)
+	t.Cleanup(srv.Close)
+
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	start := time.Now()
+	conn.SetDeadline(start.Add(10 * time.Second))
+	fmt.Fprint(conn, "POST /admin/_test/body HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n")
+	go func() {
+		for { // until the test closes the connection
+			if _, err := conn.Write([]byte("1")); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("a body that trickled in for %s got no answer: %v", time.Since(start).Round(time.Second), err)
+	}
+	defer res.Body.Close()
+	if body, _ := io.ReadAll(res.Body); !strings.HasPrefix(string(body), "cut off") {
+		t.Errorf("a body that trickled in was answered %d %q, want it cut off", res.StatusCode, body)
 	}
 }

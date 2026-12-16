@@ -76,7 +76,9 @@ Mounting puts those patterns on Laravel's router (`/admin`, `/admin/{path...}`, 
   `/admin`.
 - Iridium's cookies are added to `EncryptCookies.Except`, so Laravel neither drops nor encrypts them.
 - Laravel's body limits become Iridium's own caps: 10 MiB, and `MaxMultiPartFormSizeBytes` for uploads.
-- A request with a body gets Iridium's read timeout (30 s by default). Event streams get no timeout.
+- A request's whole body must arrive within Iridium's read timeout (30 s by default). Laravel's own limit,
+  `SERVER_BODY_TIMEOUT`, ends a body that stops arriving for 60 s, and covers forms before routing. Event streams get
+  no timeout.
 - Iridium sees the visitor's address as Laravel works it out from its trusted proxies.
 - Stopping the server closes Iridium's event streams, so an open admin tab doesn't hold up the stop.
 - `/favicon.ico` is mounted only with `.Favicon()`, so Laravel's `public/favicon.ico` stays served.
@@ -285,7 +287,7 @@ func TestAdminsSeeThePosts(t *testing.T) {
   test `gormdriver` panels with `laraveltest.New` on a migrated database file, without `RefreshDatabase`.
 
 The plugin's own checks are `go test -race ./...` here and in `demo/`, and `scripts/check-serve.sh`, which serves
-the built demo binary and checks what package tests can't: startup notices, a long event stream, a stalled body and
+the built demo binary and checks what package tests can't: startup notices, a long event stream, a stalled form and
 stopping with a stream open. Setting `LARAVELDRIVER_POSTGRES_URL` (such as
 `postgres://postgres@localhost:5432/postgres`) also runs the driver's suites on Postgres; they create and drop
 databases of their own there. `internal/scaffold`'s tests build an application the commands installed into.
@@ -324,10 +326,6 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
 
 ## Known gaps
 
-- **A stalled form body before routing.** Laravel's `SpoofMethods` reads up to 64 KiB of each form POST before
-  routing, with no deadline, and Laravel's server sets no read timeout. A client that stalls partway through a form
-  holds its connection until it leaves, on every route, Iridium's included. Only Laravel can fix it (plan §8, ask
-  10); until then, a reverse proxy with a body timeout covers it.
 - **Many-to-many relationships aren't saved** by `laraveldriver` yet: what an Iridium form holds for one is an open
   question (plan, Q19).
 - **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).

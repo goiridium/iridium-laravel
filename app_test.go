@@ -3,8 +3,10 @@ package iridiumlaravel
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"time"
 
 	iconfig "github.com/goiridium/iridium/config"
 	"github.com/goiridium/iridium/core/iridium"
@@ -16,12 +18,23 @@ import (
 // errWidget is what /admin/_test/panic panics with.
 var errWidget = errors.New("the widget broke")
 
+// readTimeout is the test app's read timeout.
+const readTimeout = time.Second
+
 // AdminApp is the tests' Iridium app: a panel at /admin with Iridium's
 // example dashboard, a route beneath it that reports what Iridium sees of a
-// request, and one that panics behind Iridium's Recovery. A process builds
-// one Iridium app, from the first test that registers the plugin, so every
-// test of the package serves this one.
+// request, one that reads a request's body, and one that panics behind
+// Iridium's Recovery. A process builds one Iridium app, from the first test
+// that registers the plugin, so every test of the package serves this one.
 func AdminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
+	cfg.ReadTimeout = readTimeout
+	mux.HandleFunc("POST /admin/_test/body", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			fmt.Fprintf(w, "cut off: %v", err)
+			return
+		}
+		fmt.Fprint(w, "read it all")
+	})
 	mux.Handle("GET /admin/_test/panic", middleware.Recovery(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(errWidget)
 	})))

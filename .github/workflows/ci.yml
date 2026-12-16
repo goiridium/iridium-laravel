@@ -120,7 +120,7 @@ jobs:
           go test -count=1 -race ./...
 
       # Checks only a served binary can show: startup notices, a long event
-      # stream, a stalled body, and stopping with a stream open.
+      # stream, a stalled form, and stopping with a stream open.
       - name: Serve the demo
         working-directory: demo
         run: |

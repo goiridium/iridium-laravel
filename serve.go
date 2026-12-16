@@ -128,10 +128,11 @@ func (h *handler) closeStreamsOnShutdown(r *http.Request) {
 }
 
 // boundBody gives r's body Iridium's read timeout, as Iridium's own server
-// does with ReadTimeout: Laravel's server sets no read timeout, so a client
-// could otherwise send a body as slowly as it liked. net/http lifts the
-// deadline once the body is read, so a slow response isn't cut short, and a
-// request without a body, such as an event stream, gets none.
+// does with ReadTimeout. Laravel ends a request whose body stops arriving for
+// SERVER_BODY_TIMEOUT, but a client that keeps sending a little never reaches
+// that: this bounds the whole body. The deadline is lifted once the body is
+// read, so a slow response isn't cut short, and a request without a body, such
+// as an event stream, gets none.
 func boundBody(w http.ResponseWriter, r *http.Request, timeout time.Duration) {
 	if timeout <= 0 || r.ContentLength == 0 {
 		return
