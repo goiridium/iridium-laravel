@@ -107,6 +107,9 @@ signed link. Its options:
 - `NameAsLogin()` names the first panel's sign-in page `login`, so the app's own pages sign in there too.
 - `SignInLimit(rate.PerMinute(n))` sets how many failed sign-ins an address may have from one IP.
 
+The page's "Remember me" is Laravel's: its cookie signs the user back in, to the app and the panels alike, for 400
+days. `auth.Session[models.User]{RememberFor: 30 * 24 * time.Hour}` shortens that.
+
 The page dispatches the events Laravel's own `auth.AttemptThrottled` does, so an app that listens for
 `auth.LoginFailed[models.User]` or `auth.LoginThrottled` hears of sign-ins on a panel too. `LoginFailed` names the user
 only when the password was right and the panels turned them away; for a wrong password its `User` is nil, even if the
