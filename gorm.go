@@ -36,8 +36,9 @@ func (p *Plugin) openGORM(cfg *config.Config) (*gorm.DB, error) {
 
 // dialectorFor opens the pool with Laravel's own driver for the database
 // URL's scheme, so it has the settings Laravel's pool has (SQLite's pragmas,
-// write-locking transactions and UTC times; the pool's size, lifetime and
-// Init statements), and hands it to GORM's dialector for the database.
+// write-locking transactions and UTC times; the pool's size, lifetime, Init
+// statements and Password callback), and hands it to GORM's dialector for the
+// database.
 func dialectorFor(cfg *config.Config) (gorm.Dialector, error) {
 	conn := cfg.Database.Connection
 	url := cmp.Or(conn.WriteURL, conn.URL)
@@ -50,6 +51,7 @@ func dialectorFor(cfg *config.Config) (gorm.Dialector, error) {
 		MaxConnections: conn.MaxConnections,
 		MaxLifetime:    conn.MaxLifetime,
 		Init:           conn.Init,
+		Password:       conn.Password,
 	}
 	scheme, _, _ := strings.Cut(url, ":")
 	switch scheme {

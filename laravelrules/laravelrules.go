@@ -109,11 +109,11 @@ type Form[M, F any] struct {
 //  4. each failing field's messages go to the Iridium field of the same Go
 //     path ("items.1.name" to "Items[1].Name"), through its Rule.
 //
-// A request runs the rules once for each submission, however many fields
-// take the Rule. F needs a Rules() validation.Rules method; For panics
-// otherwise. Its database rules (Unique, Exists) run on the request's
-// database, in either of the plugin's route groups; only
-// auth.CurrentPassword needs the Web group's session.
+// A submit runs each rule once, however many fields take the Rule; a live
+// check runs the rules of the fields it checks (see Rule). F needs a
+// Rules() validation.Rules method; For panics otherwise. Its database rules
+// (Unique, Exists) run on the request's database, in either of the plugin's
+// route groups; only auth.CurrentPassword needs the Web group's session.
 func For[M, F any](opts ...Option) *Form[M, F] {
 	if _, ok := any(new(F)).(rulesForm); !ok {
 		panic(fmt.Sprintf("laravelrules: %s needs a Rules() validation.Rules method (on its pointer) for For", reflect.TypeFor[F]()))
@@ -134,10 +134,16 @@ func For[M, F any](opts ...Option) *Form[M, F] {
 	return v
 }
 
+// liveHeader names the field that changed, on Iridium's live requests alone.
+const liveHeader = "X-Iridium-Field"
+
 // Rule is the Iridium rule that shows, under the field that takes it, the
 // form struct's messages for that field. Iridium checks a field on submit
-// and while the user types; each check runs the form struct's rules over
-// the whole submission, database rules included, once for the request.
+// and, on a form with live fields, as the user fills it in: each change to a
+// live field checks the fields the user has changed so far. Such a check runs
+// these fields' rules alone, so the others' database rules don't query on
+// every change; a rule still reads the whole submission, and a submit runs
+// every rule.
 func (v *Form[M, F]) Rule() *rules.Rule {
 	return &rules.Rule{ValidationCallback: func(ctx ctxrules.ICtxRule, _ []string) error {
 		field, ok := ctx.(*ctxform.Field[M])
@@ -148,7 +154,12 @@ func (v *Form[M, F]) Rule() *rules.Rule {
 		if path == "" {
 			return nil
 		}
-		messages, err := v.messages(&field.FormSubmit, func() (*M, error) {
+		// On a submit, every field's rules run at once, for Rest too.
+		only := ""
+		if r := field.GetRequest(); r != nil && r.Header.Get(liveHeader) != "" {
+			only = path
+		}
+		messages, err := v.messages(&field.FormSubmit, only, func() (*M, error) {
 			record, err := field.Record()
 			if err != nil {
 				return nil, fmt.Errorf("laravelrules: loading the record the form edits: %w", err)
@@ -199,7 +210,7 @@ func (v *Form[M, F]) rest(ctx *ctxform.FormSubmit[M], model func() (*M, error)) 
 			return err
 		}
 	}
-	messages, err := v.messages(ctx, model)
+	messages, err := v.messages(ctx, "", model)
 	if err != nil {
 		return err
 	}
@@ -215,30 +226,41 @@ func (v *Form[M, F]) rest(ctx *ctxform.FormSubmit[M], model func() (*M, error)) 
 	return ctx.Halt(strings.Join(rest, " "))
 }
 
-// memoKey names a run of a Form's rules over one submission in a request's
-// memo.
-type memoKey struct {
+// filledKey names a Form's form struct filled from one submission in a
+// request's memo, and checkedKey a run of its rules.
+type filledKey struct {
 	form   any
 	values string
 }
 
+type checkedKey struct {
+	filled filledKey
+	only   string
+}
+
 // messages are the form struct's messages for ctx's submission, by the Go
-// path of the field each is for, worked out once for the request from the
-// submitted model that model reads. While they are being worked out, a call
-// for the same submission returns requestmemo.ErrRunning.
-func (v *Form[M, F]) messages(ctx *ctxform.FormSubmit[M], model func() (*M, error)) (map[string][]string, error) {
+// path of the field each is for: those of the field at only, or every
+// field's when it is "". The form struct is filled once for the request, from
+// the submitted model that model reads, and each rule runs once. While the
+// form struct is being filled, a call for the same submission returns
+// requestmemo.ErrRunning.
+func (v *Form[M, F]) messages(ctx *ctxform.FormSubmit[M], only string, model func() (*M, error)) (map[string][]string, error) {
 	reqCtx := requestContext(ctx)
-	key := memoKey{form: v, values: ctx.FormValues().Encode()}
-	return requestmemo.Do(reqCtx, key, func() (map[string][]string, error) {
+	key := filledKey{form: v, values: ctx.FormValues().Encode()}
+	// Filled before the run's own Do, which would keep ErrRunning as the
+	// run's result.
+	f, err := requestmemo.Do(reqCtx, key, func() (*F, error) {
 		m, err := model()
 		if err != nil {
 			return nil, err
 		}
-		f, err := v.fill(ctx, m)
-		if err != nil {
-			return nil, err
-		}
-		return check(reqCtx, f)
+		return v.fill(ctx, m)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return requestmemo.Do(reqCtx, checkedKey{key, only}, func() (map[string][]string, error) {
+		return check(reqCtx, f, only)
 	})
 }
 
@@ -265,13 +287,18 @@ func (v *Form[M, F]) fillFrom(m *M, prepare func(f *F) error) (*F, error) {
 	return f, nil
 }
 
-// check runs f's rules, and returns its messages by Go path.
-func check[F any](ctx context.Context, f *F) (map[string][]string, error) {
+// check runs f's rules, only those of the field at the Go path only unless it
+// is "", and returns its messages by Go path.
+func check[F any](ctx context.Context, f *F, only string) (map[string][]string, error) {
 	data, err := inputData(f)
 	if err != nil {
 		return nil, err
 	}
-	errs, err := validation.Validator{}.Validate(ctx, validation.Input{Target: f, Data: data})
+	in := validation.Input{Target: f, Data: data}
+	if only != "" {
+		in.Filter = func(key string) bool { return goPath(reflect.TypeFor[F](), key) == only }
+	}
+	errs, err := validation.Validator{}.Validate(ctx, in)
 	if err != nil {
 		return nil, err
 	}

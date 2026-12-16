@@ -17,11 +17,15 @@ import (
 )
 
 type Author struct {
+	model.Model
+
 	ID   uint
 	Name string
 }
 
 type Post struct {
+	model.Model
+
 	ID        uint
 	Title     string
 	Slug      string
@@ -34,6 +38,8 @@ type Post struct {
 }
 
 type Comment struct {
+	model.Model
+
 	ID       uint
 	PostID   uint
 	Body     string
@@ -42,6 +48,8 @@ type Comment struct {
 }
 
 type Summary struct {
+	model.Model
+
 	ID     uint
 	PostID uint
 	Text   string
@@ -117,9 +125,9 @@ func seed(t *testing.T, conn *db.DB) (ada, bob Author, post Post) {
 	must(t, model.Create(ctx, &bob))
 	post.AuthorID = ada.ID
 	must(t, model.Create(ctx, &post))
-	must(t, model.CreateRelated(ctx, &post, "comments", &Comment{Body: "nice", AuthorID: bob.ID}))
-	must(t, model.CreateRelated(ctx, &post, "comments", &Comment{Body: "thanks", AuthorID: ada.ID}))
-	must(t, model.CreateRelated(ctx, &post, "summary", &Summary{Text: "about the first post"}))
+	must(t, model.CreateRelated(ctx, &post, &Comment{Body: "nice", AuthorID: bob.ID}, "comments"))
+	must(t, model.CreateRelated(ctx, &post, &Comment{Body: "thanks", AuthorID: ada.ID}, "comments"))
+	must(t, model.CreateRelated(ctx, &post, &Summary{Text: "about the first post"}, "summary"))
 	return ada, bob, post
 }
 
@@ -180,6 +188,20 @@ func TestLoadsRelationships(t *testing.T) {
 	must(t, err)
 	if len(found) != 1 || found[0].Author == nil {
 		t.Errorf("FindByIDs: %+v", found)
+	}
+
+	// model.Model tells a missing author from one the read didn't ask for.
+	orphan := Post{Title: "No author"}
+	must(t, model.Create(conn.Context(ctx), &orphan))
+	asked, err := posts.FindByID(ctx, fmt.Sprint(orphan.ID), "Author")
+	must(t, err)
+	if asked.Author != nil || !asked.RelationLoaded("author") {
+		t.Errorf("a missing author that was asked for: %+v, loaded %t", asked.Author, asked.RelationLoaded("author"))
+	}
+	unasked, err := posts.FindByID(ctx, fmt.Sprint(orphan.ID))
+	must(t, err)
+	if unasked.RelationLoaded("author") {
+		t.Error("an author the read didn't ask for is marked as loaded")
 	}
 }
 
@@ -431,7 +453,7 @@ func TestCustomQueries(t *testing.T) {
 	posts := laraveldriver.New[Post]().On(conn).
 		WithFilter("author", func(q *B, f driver.Filter) *B { return q.WhereRelationEq("author", "name", f.Get()) }).
 		WithSearch("Author.Name", func(q *B, s driver.Search) *B {
-			return q.WhereHas[Author]("author", func(a *model.Builder[Author]) *model.Builder[Author] {
+			return q.HasWhere[Author]("author", func(a *model.Builder[Author]) *model.Builder[Author] {
 				return a.WhereLike("name", "%"+s.Value+"%", false)
 			})
 		}).

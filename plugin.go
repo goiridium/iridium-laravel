@@ -218,8 +218,9 @@ func (p *Plugin) Register(app *laravel.Registrar) error {
 	if err := p.checkSignIn(); err != nil {
 		return err
 	}
-	app.Listeners(refresherListener)
-	app.Listeners(workflowListeners...)
+	// Named functions, so Laravel's event:list can name these listeners.
+	app.Listeners(laravel.Listen(refreshDispatched),
+		laravel.Listen(runCompleted), laravel.Listen(runFailed), laravel.Listen(runCancelled))
 	app.Jobs(batchSucceeded{}, batchFailed{})
 	if p.relay {
 		app.Migrations(relay.Migration)

@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/middleware"
 	"go.laravel.com/rate"
 	"go.laravel.com/routing"
@@ -37,6 +39,10 @@ import (
 // password through the app's Users provider and signs in with auth.Login.
 // Logging out from a panel (ctx.LogoutUser) ends the Laravel session through
 // a signed link. UseAppLogin sends users to the app's own login instead.
+//
+// A request guard in the web middleware, such as auth.Via for a proxy that
+// does single sign-on, signs users in to the panels too. Logging out ends only
+// a session, so such a user is signed in again on their next request.
 //
 // Panels keep their middleware.RequireUserAccount and middleware.CSRF, and
 // drop Iridium's login page (example.UserLoginPage): guests go to the
@@ -79,7 +85,8 @@ func NameAsLogin() SignInOption {
 // which auth.Authenticate sends to "login" and saves as the page to return
 // to; the app's login handler ends with auth.RedirectIntended (or
 // auth.RedirectIntendedRoute), and /_iridium/login returns the user to the
-// page. Throttling sign-ins is then the app's login handler's job.
+// page. Throttling sign-ins is then the app's login handler's job:
+// auth.AttemptThrottled does it.
 func UseAppLogin() SignInOption {
 	return func(s *signIn) { s.appLogin = true }
 }
@@ -168,6 +175,13 @@ type accounts interface {
 	current(ctx context.Context) (account, error)
 	// validate returns the user whose login and password match, or nil.
 	validate(r *web.Request, login, password string) (account, error)
+	// failed tells the app's listeners that a sign-in as login failed. u is
+	// nil for a wrong password, and otherwise the user, whose password was
+	// right, that the panels turned away.
+	failed(ctx context.Context, login string, u account)
+	// session has a route see the session's user alone, where the app's web
+	// middleware may also sign users in with a request guard (auth.Via).
+	session() web.Middleware
 }
 
 // account is one Laravel user of the type SignInWithLaravel names.
@@ -351,7 +365,7 @@ func (s *signIn) setPanels(panels []panelRef) {
 // routes adds the sign-in pages, the logout route and, with UseAppLogin, the
 // bounce to the app's login, all in Laravel's web group with its CSRF check.
 func (s *signIn) routes(route *routing.Router) {
-	route.Get(logoutPath, s.logout).Middleware(middleware.ValidateSignature{}).Name(logoutName)
+	route.Get(logoutPath, s.logout).Middleware(middleware.ValidateSignature{}, s.users.session()).Name(logoutName)
 	if s.appLogin {
 		bounce := []web.Middleware{web.MiddlewareFunc(requireLoginRoute), auth.Authenticate{}}
 		if s.verifiedEmail {
@@ -367,7 +381,7 @@ func (s *signIn) routes(route *routing.Router) {
 		} else {
 			page.Name("iridium." + p.id + ".login")
 		}
-		route.Post(p.path+"/login", s.store(p.path))
+		route.Post(p.path+"/login", s.store(p.path)).Middleware(s.users.session())
 	}
 }
 
@@ -397,6 +411,36 @@ func (laravelUsers[U]) validate(r *web.Request, login, password string) (account
 		return nil, err
 	}
 	return laravelUser[U]{u}, nil
+}
+
+// failed dispatches auth.LoginFailed. Its User is nil for a wrong password,
+// even one for an account that exists: auth.Validate doesn't say whose it was.
+func (laravelUsers[U]) failed(ctx context.Context, login string, u account) {
+	e := auth.LoginFailed[U]{Login: login}
+	if u != nil {
+		e.User, _ = u.model().(*U)
+	}
+	announce(ctx, e)
+}
+
+// session is a request guard that signs no one in, so Laravel falls back to the
+// session's guard, which auth.Login and auth.Logout need.
+func (laravelUsers[U]) session() web.Middleware {
+	return auth.Via(func(*web.Request) (*U, error) { return nil, nil }).OrSession().Optional()
+}
+
+// announce dispatches e, one of Laravel's sign-in events. As in Laravel's own
+// sign-in, a listener's error or panic is reported and doesn't stop the
+// sign-in.
+func announce(ctx context.Context, e any) {
+	defer func() {
+		if p := recover(); p != nil {
+			laravel.Report(ctx, fmt.Errorf("iridium: a listener of %T panicked: %v", e, p))
+		}
+	}()
+	if err := event.Dispatch(ctx, e); err != nil {
+		laravel.Report(ctx, err)
+	}
 }
 
 // signedIn is auth.User[U], with its panic, for a request without

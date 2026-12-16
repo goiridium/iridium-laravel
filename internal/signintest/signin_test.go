@@ -6,11 +6,13 @@ package signintest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/eventtest"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
@@ -119,28 +122,37 @@ func adminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumA
 
 // serve returns a client for an app that signs in to the admin panel through
 // plugin. Its web routes are /whoami, which tells who Laravel has signed in,
-// /app-logout, which logs out with Laravel, and any in routes.
+// /ip, which tells the client's address, /app-logout, which logs out with
+// Laravel, and any in routes.
 func serve(t *testing.T, plugin *iridiumlaravel.Plugin, routes ...func(route *routing.Router)) *laraveltest.Client {
 	t.Helper()
-	options := laravel.Options{
-		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Get("/whoami", func(r *web.Request) *web.Response {
-				return web.Text("laravel: user " + auth.ID(r))
-			})
-			route.Get("/app-logout", func(r *web.Request) *web.Response {
-				if err := auth.Logout(r); err != nil {
-					return web.Fail(err)
-				}
-				return web.Text("logged out")
-			})
-			for _, add := range routes {
-				add(route)
+	return serveWith(t, plugin, laravel.Options{}, routes...)
+}
+
+// serveWith is serve for an app with options of its own. Unless they set the
+// middleware, Laravel's session signs users in.
+func serveWith(t *testing.T, plugin *iridiumlaravel.Plugin, options laravel.Options, routes ...func(route *routing.Router)) *laraveltest.Client {
+	t.Helper()
+	options.Routes = laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+		route.Get("/whoami", func(r *web.Request) *web.Response {
+			return web.Text("laravel: user " + auth.ID(r))
+		})
+		route.Get("/ip", func(r *web.Request) *web.Response { return web.Text(r.IP()) })
+		route.Get("/app-logout", func(r *web.Request) *web.Response {
+			if err := auth.Logout(r); err != nil {
+				return web.Fail(err)
 			}
-		}},
-		Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(auth.Session[User]{}) },
-		Migrations: migrations,
-		Packages:   []laravel.Package{plugin},
+			return web.Text("logged out")
+		})
+		for _, add := range routes {
+			add(route)
+		}
+	}}
+	if options.Middleware == nil {
+		options.Middleware = func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(auth.Session[User]{}) }
 	}
+	options.Migrations = migrations
+	options.Packages = []laravel.Package{plugin}
 	return iridiumtest.New(t, options, laraveltest.Env(map[string]string{
 		"DATABASE_URL":   "sqlite:storage/test.sqlite",
 		"SESSION_DRIVER": "memory",
@@ -280,7 +292,9 @@ func TestWrongPasswordsGetAnErrorAndAreThrottled(t *testing.T) {
 
 	signIn(t, client, "/admin/login", ada.Email, "wrong")
 	signIn(t, client, "/admin/login", ada.Email, password)
-	client.Get("/admin/login").AssertSee("Too many login attempts")
+	if page := client.Get("/admin/login").Body; !regexp.MustCompile(`Too many login attempts\. Please try again in [1-9]\d* seconds\.`).MatchString(page) {
+		t.Errorf("the sign-in page doesn't say how long to wait:\n%s", page)
+	}
 	client.Get("/whoami").AssertSee("laravel: user ") // no ID: still a guest
 	if strings.Contains(client.Get("/whoami").Body, ada.AuthIdentifier()) {
 		t.Error("a sign-in over the limit signed the user in")
@@ -317,6 +331,112 @@ func TestAttemptsSentAtOnceStayWithinTheLimit(t *testing.T) {
 	}
 	if checked != 2 {
 		t.Errorf("%d of %d attempts sent at once had their password checked, want the limit's 2", checked, len(browsers))
+	}
+}
+
+// signInEvents describes the sign-in events an app's listeners got, in order.
+// It leaves out auth.UserAuthenticated, which every request of a signed-in
+// user dispatches.
+func signInEvents(dispatched *eventtest.Fake) []string {
+	var got []string
+	for _, e := range dispatched.Dispatched[any]() {
+		switch e := e.(type) {
+		case auth.LoginThrottled:
+			got = append(got, fmt.Sprintf("throttled %s from %s, told to wait: %t", e.Login, e.IP, e.RetryAfter > 0))
+		case auth.AttemptingLogin:
+			got = append(got, fmt.Sprintf("attempting %s, remember: %t", e.Login, e.Remember))
+		case auth.CredentialsValidated[User]:
+			got = append(got, "right password for "+e.User.Email)
+		case auth.LoginFailed[User]:
+			who := "nobody"
+			if e.User != nil {
+				who = e.User.Email
+			}
+			got = append(got, fmt.Sprintf("failed %s: %s", e.Login, who))
+		case auth.LoggedIn[User]:
+			got = append(got, fmt.Sprintf("logged in %s, remember: %t", e.User.Email, e.Remember))
+		}
+	}
+	return got
+}
+
+// An app that listens to Laravel's sign-in events, to warn of failed ones
+// say, hears of those on a panel's sign-in page too.
+func TestTheSignInPageDispatchesLaravelsEvents(t *testing.T) {
+	admins := func(_ context.Context, u *User) error { return auth.Allow(u.Admin) }
+	plugin := iridiumlaravel.New(adminApp).SignInWithLaravel[User](
+		iridiumlaravel.Only(admins), iridiumlaravel.VerifiedEmail(), iridiumlaravel.SignInLimit(rate.PerMinute(1)))
+	cases := []struct {
+		name     string
+		user     func(*User)
+		password string
+		want     []string
+	}{
+		{"signed in", func(u *User) { u.Admin = true }, password, []string{
+			"attempting ada@example.com, remember: true",
+			"right password for ada@example.com",
+			"logged in ada@example.com, remember: true",
+		}},
+		{"wrong password", func(u *User) { u.Admin = true }, "wrong", []string{
+			"attempting ada@example.com, remember: true",
+			"failed ada@example.com: nobody",
+		}},
+		{"refused by Only", func(u *User) {}, password, []string{
+			"attempting ada@example.com, remember: true",
+			"right password for ada@example.com",
+			"failed ada@example.com: ada@example.com",
+		}},
+		{"unverified", func(u *User) { u.Admin, u.EmailVerifiedAt = true, nil }, password, []string{
+			"attempting ada@example.com, remember: true",
+			"right password for ada@example.com",
+			"failed ada@example.com: ada@example.com",
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client := serve(t, plugin)
+			ada := createUser(t, client, "ada@example.com", c.user)
+			dispatched := eventtest.New(client)
+			signIn(t, client, "/admin/login", ada.Email, c.password, "remember", "1")
+			if got := signInEvents(dispatched); !slices.Equal(got, c.want) {
+				t.Errorf("the app's listeners got %q, want %q", got, c.want)
+			}
+		})
+	}
+
+	t.Run("over the limit", func(t *testing.T) {
+		client := serve(t, plugin)
+		signIn(t, client, "/admin/login", "ada@example.com", "wrong")
+		dispatched := eventtest.New(client)
+		signIn(t, client, "/admin/login", "ada@example.com", "wrong")
+		ip := client.Get("/ip").Body
+		if got, want := signInEvents(dispatched), []string{"throttled ada@example.com from " + ip + ", told to wait: true"}; !slices.Equal(got, want) {
+			t.Errorf("the app's listeners got %q, want %q", got, want)
+		}
+	})
+}
+
+// A listener that fails or panics doesn't keep anyone out: it is reported, as
+// in Laravel's own sign-in.
+func TestABrokenListenerDoesNotStopASignIn(t *testing.T) {
+	errListener := errors.New("the listener failed")
+	for name, listen := range map[string]func(context.Context, auth.AttemptingLogin) error{
+		"error": func(context.Context, auth.AttemptingLogin) error { return errListener },
+		"panic": func(context.Context, auth.AttemptingLogin) error { panic("the listener broke") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var reported []error
+			client := serveWith(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](), laravel.Options{
+				Listeners: []laravel.Listener{laravel.Listen(listen)},
+				Errors:    web.Errors{Report: func(_ context.Context, err error) { reported = append(reported, err) }},
+			})
+			ada := createUser(t, client, "ada@example.com")
+			expectLocation(t, signIn(t, client, "/admin/login", ada.Email, password), "/admin")
+			client.Get("/whoami").AssertSee("laravel: user " + ada.AuthIdentifier())
+			if len(reported) != 1 || !strings.Contains(reported[0].Error(), "the listener") {
+				t.Errorf("reported %v, want the listener's failure", reported)
+			}
+		})
 	}
 }
 
@@ -399,6 +519,59 @@ func TestActingAsSignsInToThePanels(t *testing.T) {
 	acting := client.ActingAs(&ada)
 	acting.WithoutRedirects().Get("/admin/").AssertOK()
 	acting.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d", ada.ID))
+}
+
+// A request guard signs users in to the panels as the session does: here for
+// an app behind a proxy that signs people in and names them in a header, with
+// the session for everyone else.
+func TestARequestGuardSignsInToThePanels(t *testing.T) {
+	const proxyHeader = "X-Proxy-Email"
+	proxyUser := func(r *web.Request) (*User, error) {
+		email := r.Header.Get(proxyHeader)
+		if email == "" {
+			return nil, nil
+		}
+		u, err := model.Query[User]().WhereEq("email", email).First(r)
+		return &u, err
+	}
+	options := laravel.Options{
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[User]{}, auth.Via(proxyUser).OrSession().Optional())
+		},
+	}
+	client := serveWith(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](), options)
+	ada, bob := createUser(t, client, "ada@example.com"), createUser(t, client, "bob@example.com")
+
+	proxied := client.NewBrowser().WithoutRedirects().WithHeader(proxyHeader, ada.Email)
+	proxied.Get("/admin/").AssertOK()
+	proxied.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d %s", ada.ID, ada.Email))
+	expectLocation(t, proxied.Get("/admin/login"), "/admin")
+	// There is no session to end, so logging out goes back to the panel: the
+	// proxy signs the user in again.
+	link := location(t, proxied.Get("/admin/_test/logout"))
+	expectLocation(t, proxied.Get(link), "/admin")
+
+	// Without the header, the sign-in page and the session work as ever.
+	direct := client.WithoutRedirects()
+	expectLocation(t, direct.Get("/admin/"), "/admin/login?to=%2Fadmin%2F")
+	expectLocation(t, signIn(t, client, "/admin/login", bob.Email, password), "/admin")
+	client.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d %s", bob.ID, bob.Email))
+	expectLocation(t, direct.Get(location(t, direct.Get("/admin/_test/logout"))), "/admin")
+	client.Get("/admin/_test/user").AssertSee("iridium: guest")
+
+	// Only applies to the proxy's users too.
+	only := iridiumlaravel.Only(func(_ context.Context, u *User) error { return auth.Allow(u.Email == ada.Email) })
+	client = serveWith(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](only), options)
+	createUser(t, client, ada.Email)
+	createUser(t, client, bob.Email)
+	client.NewBrowser().WithHeader(proxyHeader, ada.Email).Get("/admin/_test/user").AssertSee("iridium: user")
+	turnedAway := client.NewBrowser().WithHeader(proxyHeader, bob.Email)
+	turnedAway.Get("/admin/_test/user").AssertSee("iridium: guest")
+	turnedAway.Get("/admin/login").AssertForbidden().AssertSee("This account can't use this panel.")
+	// The form signs in to the session, but the proxy's user still comes
+	// first, so the page refuses them again.
+	expectLocation(t, signIn(t, turnedAway, "/admin/login", ada.Email, password), "/admin")
+	turnedAway.Get("/admin/login").AssertForbidden().AssertSee("This account can't use this panel.")
 }
 
 func TestLoggingOutOfAPanelEndsTheLaravelSession(t *testing.T) {

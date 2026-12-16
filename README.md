@@ -3,7 +3,7 @@
 Serves [Iridium](https://goiridium.dev) admin panels inside a [Laravel for Go](https://github.com/laravel/go-framework)
 app, as a Laravel package. Iridium core does not import Laravel; this module imports both.
 
-Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.3.0` and
+Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.4.0` and
 Iridium `v0.4.0-alpha.2`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
 
 ## Install
@@ -76,7 +76,9 @@ Mounting puts those patterns on Laravel's router (`/admin`, `/admin/{path...}`, 
   `/admin`.
 - Iridium's cookies are added to `EncryptCookies.Except`, so Laravel neither drops nor encrypts them.
 - Laravel's body limits become Iridium's own caps: 10 MiB, and `MaxMultiPartFormSizeBytes` for uploads.
-- A request with a body gets Iridium's read timeout (30 s by default). Event streams get no timeout.
+- A request's whole body must arrive within Iridium's read timeout (30 s by default). Laravel's own limit,
+  `SERVER_BODY_TIMEOUT`, ends a body that stops arriving for 60 s, and covers forms before routing. Event streams get
+  no timeout.
 - Iridium sees the visitor's address as Laravel works it out from its trusted proxies.
 - Stopping the server closes Iridium's event streams, so an open admin tab doesn't hold up the stop.
 - `/favicon.ico` is mounted only with `.Favicon()`, so Laravel's `public/favicon.ico` stays served.
@@ -105,8 +107,27 @@ signed link. Its options:
 - `NameAsLogin()` names the first panel's sign-in page `login`, so the app's own pages sign in there too.
 - `SignInLimit(rate.PerMinute(n))` sets how many failed sign-ins an address may have from one IP.
 
+The page's "Remember me" is Laravel's: its cookie signs the user back in, to the app and the panels alike, for 400
+days. `auth.Session[models.User]{RememberFor: 30 * 24 * time.Hour}` shortens that.
+
+The page dispatches the events Laravel's own `auth.AttemptThrottled` does, so an app that listens for
+`auth.LoginFailed[models.User]` or `auth.LoginThrottled` hears of sign-ins on a panel too. `LoginFailed` names the user
+only when the password was right and the panels turned them away; for a wrong password its `User` is nil, even if the
+account exists.
+
 When `*models.User` implements Iridium's `user.IUser`, `ctx.UserAs[*models.User]()` gives the Laravel user in Iridium's
 callbacks; otherwise it is a `*iridiumlaravel.User[models.User]`.
+
+Laravel's request guards sign users in to the panels too. An app behind a proxy that does single sign-on, say, can
+take the proxy's user, and fall back to the session and the sign-in page for everyone else:
+
+```go
+m.Web.Append(auth.Session[models.User]{}, auth.Via(proxy.User).OrSession().Optional())
+```
+
+`proxy.User` must make sure the proxy sent the request, or whoever sets its header signs in as anyone they like. `Only`
+and `VerifiedEmail` apply to these users as well. "Log out" can end only a Laravel session, so point such an app's user
+menu at the proxy's own sign-out page instead.
 
 `Users(users)` keeps Iridium's own sign-in and sessions, in the Bare group, for Laravel's users: signing in
 to the panels doesn't sign in to the app.
@@ -148,8 +169,8 @@ post_resource.New(posts)
 scope from the request, for example from `models.CurrentUser(ctx)`. `Saves` registers a relationship the post's form
 edits.
 
-- A model is a Laravel model: a struct with an `ID` field, whose relationships are `model`-tagged fields. Iridium's
-  names map to Laravel's: the field `CountryCode` is the column `country_code`, and `Author.Name` loads `author`.
+- A model is a Laravel model: a struct with an `ID` field, whose relationships are `model`-tagged fields, with or
+  without the `model.Model` embed. Iridium's names map to Laravel's: the field `CountryCode` is the column `country_code`, and `Author.Name` loads `author`.
 - Queries run on the database the context carries: on a request, the app's, which Laravel sets on every request.
   `On(conn)` binds the driver for code outside one, and still joins a transaction the context carries.
 - Filters, search and sorts on columns work as `gormdriver`'s do: a filter compares a field in its own type, and the
@@ -179,13 +200,14 @@ Form(d).BeforeAction(storePost.Rest).Schema(
 
 The submitted values are read into the model by Go path, each decoded by the Iridium field there
 (`ctxrules.Value`: a time in the field's zone), copied into the form struct field by field of the same Go
-name, and Laravel's validator runs its `Rules` once per request, however many fields ask. Each field's `Rule` shows
-the messages for its own Go path (`items.1.name` is `Items[1].Name`), as the user types and on submit. `Rest`, run
-before the action, halts the submit with the messages no field showed. `Map` fills fields whose names differ,
-`Prepare` sets what the rules need besides the values (such as the record an edit saves, so `Unique` ignores it), and
-`Authorize` runs the form struct's authorization, in `Rest` only. One field's
-rules, checked as the user types, are `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title",
-rule.Max(255)))`.
+name, and Laravel's validator runs its `Rules`. Each field's `Rule` shows the messages for its own Go path
+(`items.1.name` is `Items[1].Name`). A submit runs every rule once, however many fields ask. On a form with live
+fields, a change to one checks the fields the user has changed so far, and runs only their rules: another field's
+`Unique` doesn't query each time. `Rest`, run before the action, halts the submit with the messages no field showed.
+
+`Map` fills fields whose names differ, `Prepare` sets what the rules need besides the values (such as the record an
+edit saves, so `Unique` ignores it), and `Authorize` runs the form struct's authorization, in `Rest` only. One field's
+rules, without a form struct, are `FormInput("Title").Rules(laravelrules.Check[models.Post]("Title", rule.Max(255)))`.
 
 ## Files
 
@@ -280,7 +302,7 @@ func TestAdminsSeeThePosts(t *testing.T) {
   test `gormdriver` panels with `laraveltest.New` on a migrated database file, without `RefreshDatabase`.
 
 The plugin's own checks are `go test -race ./...` here and in `demo/`, and `scripts/check-serve.sh`, which serves
-the built demo binary and checks what package tests can't: startup notices, a long event stream, a stalled body and
+the built demo binary and checks what package tests can't: startup notices, a long event stream, a stalled form and
 stopping with a stream open. Setting `LARAVELDRIVER_POSTGRES_URL` (such as
 `postgres://postgres@localhost:5432/postgres`) also runs the driver's suites on Postgres; they create and drop
 databases of their own there. `internal/scaffold`'s tests build an application the commands installed into.
@@ -319,10 +341,6 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
 
 ## Known gaps
 
-- **A stalled form body before routing.** Laravel's `SpoofMethods` reads up to 64 KiB of each form POST before
-  routing, with no deadline, and Laravel's server sets no read timeout. A client that stalls partway through a form
-  holds its connection until it leaves, on every route, Iridium's included. Only Laravel can fix it (plan §8, ask
-  10); until then, a reverse proxy with a body timeout covers it.
 - **Many-to-many relationships aren't saved** by `laraveldriver` yet: what an Iridium form holds for one is an open
   question (plan, Q19).
 - **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).

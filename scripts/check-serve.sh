@@ -5,14 +5,14 @@
 #   1. `./app list` builds Iridium without showing its startup notices.
 #   2. The server logs Iridium's startup notices once, through Laravel's log.
 #   3. An Iridium event stream outlives Laravel's 30 s route timeout.
-#   4. A stalled request body is cut off by Iridium's 30 s read timeout. The
-#      body is JSON: Laravel's SpoofMethods reads up to 64 KiB of a form body
-#      before routing, with no deadline, so a stalled form never reaches the
-#      plugin (an upstream gap; see INTEGRATION-PLAN.md section 8).
+#   4. A form that stops arriving is cut off by Laravel's SERVER_BODY_TIMEOUT
+#      (5 s here), before Laravel routes it.
 #   5. Stopping the server with a stream open takes under 2 s.
 #
-# That building Iridium opens no database connection is a package test
-# (TestBuildingOpensNoConnection), since the demo has no Postgres driver.
+# Package tests check that building Iridium opens no database connection
+# (TestBuildingOpensNoConnection), since the demo has no Postgres driver, and
+# that Iridium's read timeout ends a body that trickles in
+# (TestABodyThatTricklesInIsCutOff).
 #
 # Build the demo first:
 #
@@ -46,7 +46,7 @@ fi
 
 echo "2. serving on $port"
 log=$(mktemp)
-SERVER_PORT=$port "$app" serve >"$log" 2>&1 &
+SERVER_PORT=$port SERVER_BODY_TIMEOUT=5 "$app" serve >"$log" 2>&1 &
 server=$!
 stream=""
 trap 'kill $server ${stream:-} 2>/dev/null || true; rm -f "$log"' EXIT
@@ -63,23 +63,23 @@ else
 	fail "Iridium's development notice logged $count times"
 fi
 
-echo "3 and 4. an event stream and a stalled body, for 35 s"
+echo "3 and 4. an event stream and a stalled form, for 35 s"
 curl -sN -o /dev/null -H "Accept: text/event-stream" "$base/admin/ir/sse" &
 stream=$!
-# A JSON POST promising 100 bytes that sends 2, then waits for the server to
-# end the connection, for up to 45 s. It goes to an Iridium route: the demo's
-# /admin/login is the plugin's sign-in page, a Laravel route (SignInWithLaravel),
-# which Iridium's read timeout doesn't cover.
+# A sign-in form promising 100 bytes that sends 6, then waits for the server's
+# answer, for up to 45 s.
 python3 - "$port" >"$log.body" <<'EOF' &
 import socket, sys, time
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
-s.sendall(b"POST /admin/post/create/form/action HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\nab")
+s.sendall(b"POST /admin/login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\nemail=")
 start = time.time()
 s.settimeout(45)
+answer = b""
 try:
-    while s.recv(4096):
-        pass
-    print(f"closed {time.time() - start:.1f}")
+    while data := s.recv(4096):
+        answer += data
+    status = answer.split(b" ", 2)[1].decode() if answer else "nothing"
+    print(f"{status} after {time.time() - start:.1f} s")
 except socket.timeout:
     print("open")
 EOF
@@ -93,8 +93,9 @@ fi
 wait $body || true
 result=$(cat "$log.body"); rm -f "$log.body"
 case $result in
-closed*) pass "the server ended the stalled body's connection after ${result#closed }s" ;;
-*) fail "the stalled body's connection was still open after 45 s" ;;
+"408 after "[4-9].*) pass "the server answered the stalled form with $result" ;;
+open) fail "the stalled form's connection was still open after 45 s" ;;
+*) fail "the server answered the stalled form with $result, want 408 after 5 s" ;;
 esac
 
 echo "5. stopping with the stream open"

@@ -5,6 +5,9 @@ builds the plugin, person or agent. The phases are in order, and each one says w
 four research reports behind it are in [`research/`](research/); where a report and this plan differ, the plan is
 right (§13 lists where).
 
+Since then the plugin has moved to `go.laravel.com` v0.4.0 and Iridium v0.4.0-alpha.2. Paths and line numbers below
+are still those of the versions above; a passage that v0.4.0 changed says so.
+
 **Markings**
 
 - **[V]** verified for this plan: read in the source, or run in the demo.
@@ -155,9 +158,11 @@ The plugin is ported on `claude/iridium-core-redesign`, unbuilt and untested whi
   (D10).
 - `laravelfiles` is a context-taking `files.FilePondDriver` (C7, C9); the relay runs on the app's broker (C10); the
   inbox stores by text user ID in the caller's context (C15).
-- `laravelrules.For` checks through field rules (C6), the form struct checked once per request and filled with each
-  field's own decoding (`ctxrules.Value`), and `Rest` as the form's `BeforeAction`. C5 was dropped. Fields are found by
-  their Go path through any layout (`ctxrules.PathOf`, Iridium v0.4.0-alpha.2).
+- `laravelrules.For` checks through field rules (C6), the form struct filled once per request with each field's own
+  decoding (`ctxrules.Value`), and `Rest` as the form's `BeforeAction`. C5 was dropped. Fields are found by their Go
+  path through any layout (`ctxrules.PathOf`, Iridium v0.4.0-alpha.2). A submit runs every rule once. A live check runs
+  the rules of the fields the user has changed (`validation.Input.Filter`, Laravel v0.4.0), their database rules
+  included, where Q12 wanted those on submit only.
 - `Allows`, `For`, `Page`, `Record`, `Row`, `Bulk` and `Feature` answer with Iridium's `(auth.Response, error)`,
   keeping a Laravel denial's message and status (C4's aim); an ability that fails is the error.
 - Callbacks and the flag and cache helpers return `(value, error)` (#90), and a builder returns `iridium.NewApp`'s
@@ -170,7 +175,7 @@ The plugin is ported on `claude/iridium-core-redesign`, unbuilt and untested whi
 | D1 | `Register` builds Iridium on every call. `laraveltest` calls it twice per client (through `laravel.Migrations` and through `New`), so each test client rebuilds the app, opens another pool and swaps Iridium's globals | [V `L/laravel.go:882-922`; a build-twice test in the spike] | Phase 0, done |
 | D2 | `APP_ENV=testing` and `staging` run Iridium as production, with Secure cookies and login throttling: `ParseEnv` knows neither, and the plugin keeps the default | [V `I/config/env.go:18-34`, `P/plugin.go:202`] | Phase 0, done |
 | D3 | An open admin tab holds every server stop for `SERVER_SHUTDOWN_TIMEOUT` (20 s by default). Nothing closes Iridium's broker under Laravel, and the demo's `air` waits the same on each rebuild | [V `L/serve.go:50-52,102-118`, `I/core/iridium/iridium.go:101-127`; R runtime §11] | Phase 0, done |
-| D4 | `Timeout(0)` does nothing. Laravel's route timeout stops counting when the handler returns its response, and a raw handler's work runs later, as that response's stream. Laravel's server also sets no read or write timeout, so Iridium's requests have no deadline at all. Iridium's own server gives them a 30 s read timeout | [V `L/web/web.go:126-188`, `L/web/standard.go:17-24`, `L/serve.go:77-85`, `I/config/config.go:457-462`] | Phase 0, done |
+| D4 | `Timeout(0)` does nothing. Laravel's route timeout stops counting when the handler returns its response, and a raw handler's work runs later, as that response's stream. Laravel's server also sets no read or write timeout, so Iridium's requests have no deadline at all (v0.4.0 ends a body that stops arriving for 60 s). Iridium's own server gives them a 30 s read timeout | [V `L/web/web.go:126-188`, `L/web/standard.go:17-24`, `L/serve.go:77-85`, `I/config/config.go:457-462`] | Phase 0, done |
 | D5 | The plugin's SQLite pool lacks Laravel's `_txlock=immediate`, `_timezone=UTC`, `_dqs=0` and WAL. Its deferred transactions, upgrading their lock next to Laravel's immediate ones, can fail with SQLITE_BUSY | mismatch [V `L/db/sqlite/sqlite.go:48-67`, `P/plugin.go:236`]; failure [S] | Phase 0, done |
 | D6 | In the Web group, every `/static/...` request loads and saves Laravel's session and becomes Laravel's "previous URL" | [V `L/middleware/session.go:50-72`] | Phase 0, done |
 | D7 | Web group: Iridium's cookies reach it only because Laravel leaves the raw `Cookie` header alone. That behaviour is undocumented | [V `L/web/request.go:610-622`; R auth §5] | Phase 0, done |
@@ -323,12 +328,14 @@ Goal: the spike becomes a tested package that behaves well in every Laravel proc
      off, and nothing needs to wrap the body. A request without a body gets no deadline.
    - Laravel's limits on these routes are Iridium's own caps: `Uploads` = `MaxMultiPartFormSizeBytes`, and `Body` =
      10 MiB, the cap `ParseRequestForm` applies to URL-encoded bodies [V `I/network/helpers/form.go:41-60`].
-   - **Gap: a form body can stall before routing.** Laravel's global `SpoofMethods` reads up to 64 KiB of every
+   - **Gap, closed by Laravel v0.4.0: a form body can stall before routing.** Laravel's global `SpoofMethods` reads up to 64 KiB of every
      URL-encoded or multipart POST before routing, with no deadline [V `L/middleware/spoofing.go:17,53-64`]. A
      stalled form then holds its connection until the client leaves, on Laravel's routes as on Iridium's. The plugin
      can't set a deadline that early: Laravel's middleware sees no `http.ResponseWriter`, and a standard middleware
      wrapped by `web` writes to a recorder [V `L/web/standard.go:47-70`]. Only Laravel can close it (§8, ask 10).
-     The serve check stalls a JSON body instead, which reaches the plugin and is cut off at 30 s.
+     v0.4.0 waits for those bytes for `SERVER_BODY_TIMEOUT` (60 s) in all, then answers 408, and the serve check
+     stalls a form to see it. After routing, that limit is for each pause, so Iridium's deadline still bounds a body
+     that trickles in (`TestABodyThatTricklesInIsCutOff`).
 5. **Settings bridge (D2, D8).** Done (`settings.go`). Each value is filled only where the app left Iridium's default:
    - **Keys and name:** HKDF keys from `APP_KEY`, and `APP_NAME`.
    - **Environment:** `local` → development; `testing` → test; `staging` and `production` → production (Q26). Any
@@ -1020,7 +1027,7 @@ All done, 2026-12-10: `internal/scaffold`, `commands_test.go`, `TestMountsAreNam
 - **`scripts/check-serve.sh` stalled its body on `/admin/login`,** which since Phase 2 is the plugin's sign-in page, a
   Laravel route that Iridium's read timeout doesn't cover, so the check failed. It stalls on an Iridium form action now,
   cut off at 30 s. The sign-in page, like every Laravel route, waits on Laravel's server, which has no read timeout
-  (§8, ask 10).
+  (§8, ask 10). It has one since v0.4.0, and the check stalls the sign-in form again.
 - **Iridium's `core/iridium` tests can kill themselves under a full parallel run.** `serveInBackground`
   (`port_test.go`) sends its process a SIGTERM once something answers on the port it watches, and another test binary
   may be the one answering; with no handler registered the signal ends the binary ("signal: terminated"). The package
@@ -1085,7 +1092,7 @@ These are flagged only. The owner decides whether to raise them with Laravel.
    (F6).
 8. An exported `RuleResolver`, for `Rules(*web.Request)` forms.
 9. A public "server stopping" signal for packages. Not needed: `RegisterOnShutdown` holds up (Phase 0, item 3).
-10. A server read timeout, such as a `SERVER_READ_TIMEOUT` behind `http.Server.ReadTimeout`. Laravel's server sets
+10. **Done in v0.4.0** (`SERVER_BODY_TIMEOUT`). A server read timeout, such as a `SERVER_READ_TIMEOUT` behind `http.Server.ReadTimeout`. Laravel's server sets
     none, and `SpoofMethods` reads up to 64 KiB of each form body before routing, so a stalled form holds its
     connection on every route (Phase 0, item 4). net/http lifts that timeout once a body has been read, so streams
     are unaffected.
@@ -1164,7 +1171,7 @@ These are flagged only. The owner decides whether to raise them with Laravel.
 - **Process tests, against the built demo binary (`scripts/check-serve.sh`):**
   - `./app list` shows none of Iridium's notices, and the server logs them once;
   - a stream outlives 30 s;
-  - a stalled body is cut off at Iridium's read timeout;
+  - a form that stops arriving is cut off by Laravel's `SERVER_BODY_TIMEOUT`;
   - SIGTERM with an open stream exits within 2 s;
   - later: a worker's change reaches the server through the relay.
 - **The build opens no connection:** a package test builds Iridium in a child process, on a Postgres URL naming a
