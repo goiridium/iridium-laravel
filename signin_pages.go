@@ -20,10 +20,11 @@ import (
 	"github.com/goiridium/iridium-laravel/internal/signinpage"
 )
 
-// Messages the sign-in page shows. failed is auth.Attempt's own.
+// Messages the sign-in page shows. failed and throttled are
+// auth.AttemptThrottled's own; :seconds is the wait.
 const (
 	failed        = "These credentials do not match our records."
-	throttled     = "Too many login attempts. Please try again later."
+	throttled     = "Too many login attempts. Please try again in :seconds seconds."
 	verifyAddress = "Verify your email address to continue: follow the link we sent you."
 	noAccess      = "This account can't use this panel. Sign in with another account."
 )

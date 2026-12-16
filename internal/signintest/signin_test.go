@@ -292,7 +292,9 @@ func TestWrongPasswordsGetAnErrorAndAreThrottled(t *testing.T) {
 
 	signIn(t, client, "/admin/login", ada.Email, "wrong")
 	signIn(t, client, "/admin/login", ada.Email, password)
-	client.Get("/admin/login").AssertSee("Too many login attempts")
+	if page := client.Get("/admin/login").Body; !regexp.MustCompile(`Too many login attempts\. Please try again in [1-9]\d* seconds\.`).MatchString(page) {
+		t.Errorf("the sign-in page doesn't say how long to wait:\n%s", page)
+	}
 	client.Get("/whoami").AssertSee("laravel: user ") // no ID: still a guest
 	if strings.Contains(client.Get("/whoami").Body, ada.AuthIdentifier()) {
 		t.Error("a sign-in over the limit signed the user in")
