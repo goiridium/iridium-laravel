@@ -160,7 +160,8 @@ func (s *signIn) store(panelPath string) web.Handler {
 }
 
 // logout ends the Laravel session, from the signed link LogoutURL makes,
-// and goes back to the panel. A link made for another user signs no one out.
+// and goes back to the panel. A link made for another user, or for one a
+// request guard signs in, signs no one out.
 func (s *signIn) logout(r *web.Request) *web.Response {
 	to := s.target(r.URL.Query().Get("panel"), s.firstPanel())
 	if id := auth.ID(r); id != "" && id == r.PathValue("user") {

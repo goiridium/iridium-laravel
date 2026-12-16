@@ -521,6 +521,55 @@ func TestActingAsSignsInToThePanels(t *testing.T) {
 	acting.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d", ada.ID))
 }
 
+// A request guard signs users in to the panels as the session does: here for
+// an app behind a proxy that signs people in and names them in a header, with
+// the session for everyone else.
+func TestARequestGuardSignsInToThePanels(t *testing.T) {
+	const proxyHeader = "X-Proxy-Email"
+	proxyUser := func(r *web.Request) (*User, error) {
+		email := r.Header.Get(proxyHeader)
+		if email == "" {
+			return nil, nil
+		}
+		u, err := model.Query[User]().WhereEq("email", email).First(r)
+		return &u, err
+	}
+	options := laravel.Options{
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[User]{}, auth.Via(proxyUser).OrSession().Optional())
+		},
+	}
+	client := serveWith(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](), options)
+	ada, bob := createUser(t, client, "ada@example.com"), createUser(t, client, "bob@example.com")
+
+	proxied := client.NewBrowser().WithoutRedirects().WithHeader(proxyHeader, ada.Email)
+	proxied.Get("/admin/").AssertOK()
+	proxied.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d %s", ada.ID, ada.Email))
+	expectLocation(t, proxied.Get("/admin/login"), "/admin")
+	// There is no session to end, so logging out goes back to the panel: the
+	// proxy signs the user in again.
+	link := location(t, proxied.Get("/admin/_test/logout"))
+	expectLocation(t, proxied.Get(link), "/admin")
+
+	// Without the header, the sign-in page and the session work as ever.
+	direct := client.WithoutRedirects()
+	expectLocation(t, direct.Get("/admin/"), "/admin/login?to=%2Fadmin%2F")
+	expectLocation(t, signIn(t, client, "/admin/login", bob.Email, password), "/admin")
+	client.Get("/admin/_test/user").AssertSee(fmt.Sprintf("iridium: user %d %s", bob.ID, bob.Email))
+	expectLocation(t, direct.Get(location(t, direct.Get("/admin/_test/logout"))), "/admin")
+	client.Get("/admin/_test/user").AssertSee("iridium: guest")
+
+	// Only applies to the proxy's users too.
+	only := iridiumlaravel.Only(func(_ context.Context, u *User) error { return auth.Allow(u.Email == ada.Email) })
+	client = serveWith(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](only), options)
+	createUser(t, client, ada.Email)
+	createUser(t, client, bob.Email)
+	client.NewBrowser().WithHeader(proxyHeader, ada.Email).Get("/admin/_test/user").AssertSee("iridium: user")
+	turnedAway := client.NewBrowser().WithHeader(proxyHeader, bob.Email)
+	turnedAway.Get("/admin/_test/user").AssertSee("iridium: guest")
+	turnedAway.Get("/admin/login").AssertForbidden().AssertSee("This account can't use this panel.")
+}
+
 func TestLoggingOutOfAPanelEndsTheLaravelSession(t *testing.T) {
 	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User]())
 	ada := createUser(t, client, "ada@example.com")

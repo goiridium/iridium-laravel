@@ -40,6 +40,10 @@ import (
 // Logging out from a panel (ctx.LogoutUser) ends the Laravel session through
 // a signed link. UseAppLogin sends users to the app's own login instead.
 //
+// A request guard in the web middleware, such as auth.Via for a proxy that
+// does single sign-on, signs users in to the panels too. Logging out ends only
+// a session, so such a user is signed in again on their next request.
+//
 // Panels keep their middleware.RequireUserAccount and middleware.CSRF, and
 // drop Iridium's login page (example.UserLoginPage): guests go to the
 // sign-in page and come back to the page they asked for. The web middleware
@@ -174,6 +178,9 @@ type accounts interface {
 	// nil for a wrong password, and otherwise the user, whose password was
 	// right, that the panels turned away.
 	failed(ctx context.Context, login string, u account)
+	// session has a route see the session's user alone, where the app's web
+	// middleware may also sign users in with a request guard (auth.Via).
+	session() web.Middleware
 }
 
 // account is one Laravel user of the type SignInWithLaravel names.
@@ -357,7 +364,7 @@ func (s *signIn) setPanels(panels []panelRef) {
 // routes adds the sign-in pages, the logout route and, with UseAppLogin, the
 // bounce to the app's login, all in Laravel's web group with its CSRF check.
 func (s *signIn) routes(route *routing.Router) {
-	route.Get(logoutPath, s.logout).Middleware(middleware.ValidateSignature{}).Name(logoutName)
+	route.Get(logoutPath, s.logout).Middleware(middleware.ValidateSignature{}, s.users.session()).Name(logoutName)
 	if s.appLogin {
 		bounce := []web.Middleware{web.MiddlewareFunc(requireLoginRoute), auth.Authenticate{}}
 		if s.verifiedEmail {
@@ -413,6 +420,12 @@ func (laravelUsers[U]) failed(ctx context.Context, login string, u account) {
 		e.User, _ = u.model().(*U)
 	}
 	announce(ctx, e)
+}
+
+// session is a request guard that signs no one in, so Laravel falls back to the
+// session's guard, which auth.Logout needs.
+func (laravelUsers[U]) session() web.Middleware {
+	return auth.Via(func(*web.Request) (*U, error) { return nil, nil }).OrSession().Optional()
 }
 
 // announce dispatches e, one of Laravel's sign-in events. As in Laravel's own

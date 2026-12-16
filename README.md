@@ -115,6 +115,17 @@ account exists.
 When `*models.User` implements Iridium's `user.IUser`, `ctx.UserAs[*models.User]()` gives the Laravel user in Iridium's
 callbacks; otherwise it is a `*iridiumlaravel.User[models.User]`.
 
+Laravel's request guards sign users in to the panels too. An app behind a proxy that does single sign-on, say, can
+take the proxy's user, and fall back to the session and the sign-in page for everyone else:
+
+```go
+m.Web.Append(auth.Session[models.User]{}, auth.Via(proxy.User).OrSession().Optional())
+```
+
+`proxy.User` must make sure the proxy sent the request, or whoever sets its header signs in as anyone they like. `Only`
+and `VerifiedEmail` apply to these users as well. "Log out" can end only a Laravel session, so point such an app's user
+menu at the proxy's own sign-out page instead.
+
 `Users(users)` keeps Iridium's own sign-in and sessions, in the Bare group, for Laravel's users: signing in
 to the panels doesn't sign in to the app.
 
