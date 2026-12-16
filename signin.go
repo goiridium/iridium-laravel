@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/middleware"
 	"go.laravel.com/rate"
 	"go.laravel.com/routing"
@@ -168,6 +170,10 @@ type accounts interface {
 	current(ctx context.Context) (account, error)
 	// validate returns the user whose login and password match, or nil.
 	validate(r *web.Request, login, password string) (account, error)
+	// failed tells the app's listeners that a sign-in as login failed. u is
+	// nil for a wrong password, and otherwise the user, whose password was
+	// right, that the panels turned away.
+	failed(ctx context.Context, login string, u account)
 }
 
 // account is one Laravel user of the type SignInWithLaravel names.
@@ -397,6 +403,30 @@ func (laravelUsers[U]) validate(r *web.Request, login, password string) (account
 		return nil, err
 	}
 	return laravelUser[U]{u}, nil
+}
+
+// failed dispatches auth.LoginFailed. Its User is nil for a wrong password,
+// even one for an account that exists: auth.Validate doesn't say whose it was.
+func (laravelUsers[U]) failed(ctx context.Context, login string, u account) {
+	e := auth.LoginFailed[U]{Login: login}
+	if u != nil {
+		e.User, _ = u.model().(*U)
+	}
+	announce(ctx, e)
+}
+
+// announce dispatches e, one of Laravel's sign-in events. As in Laravel's own
+// sign-in, a listener's error or panic is reported and doesn't stop the
+// sign-in.
+func announce(ctx context.Context, e any) {
+	defer func() {
+		if p := recover(); p != nil {
+			laravel.Report(ctx, fmt.Errorf("iridium: a listener of %T panicked: %v", e, p))
+		}
+	}()
+	if err := event.Dispatch(ctx, e); err != nil {
+		laravel.Report(ctx, err)
+	}
 }
 
 // signedIn is auth.User[U], with its panic, for a request without

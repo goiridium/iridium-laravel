@@ -105,6 +105,11 @@ signed link. Its options:
 - `NameAsLogin()` names the first panel's sign-in page `login`, so the app's own pages sign in there too.
 - `SignInLimit(rate.PerMinute(n))` sets how many failed sign-ins an address may have from one IP.
 
+The page dispatches the events Laravel's own `auth.AttemptThrottled` does, so an app that listens for
+`auth.LoginFailed[models.User]` or `auth.LoginThrottled` hears of sign-ins on a panel too. `LoginFailed` names the user
+only when the password was right and the panels turned them away; for a wrong password its `User` is nil, even if the
+account exists.
+
 When `*models.User` implements Iridium's `user.IUser`, `ctx.UserAs[*models.User]()` gives the Laravel user in Iridium's
 callbacks; otherwise it is a `*iridiumlaravel.User[models.User]`.
 
