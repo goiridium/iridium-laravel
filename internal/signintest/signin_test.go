@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -172,6 +173,13 @@ var tokenField = regexp.MustCompile(`name="_token" value="([^"]+)"`)
 // does, with the given fields on top of the form's token.
 func signIn(t *testing.T, client *laraveltest.Client, page, email, pass string, fields ...string) *webtest.Response {
 	t.Helper()
+	return client.WithoutRedirects().Post(page, filledForm(t, client, page, email, pass, fields...))
+}
+
+// filledForm loads the sign-in page at page and fills in its form, with the
+// given fields on top of the form's token.
+func filledForm(t *testing.T, client *laraveltest.Client, page, email, pass string, fields ...string) url.Values {
+	t.Helper()
 	res := client.Get(page)
 	m := tokenField.FindStringSubmatch(res.Body)
 	if m == nil {
@@ -181,7 +189,7 @@ func signIn(t *testing.T, client *laraveltest.Client, page, email, pass string, 
 	for i := 0; i+1 < len(fields); i += 2 {
 		form.Set(fields[i], fields[i+1])
 	}
-	return client.WithoutRedirects().Post(page, form)
+	return form
 }
 
 // location is a response's redirect: its Location, or an htmx response's
@@ -271,6 +279,56 @@ func TestWrongPasswordsGetAnErrorAndAreThrottled(t *testing.T) {
 	}
 
 	signIn(t, client, "/admin/login", ada.Email, "wrong")
+	signIn(t, client, "/admin/login", ada.Email, password)
+	client.Get("/admin/login").AssertSee("Too many login attempts")
+	client.Get("/whoami").AssertSee("laravel: user ") // no ID: still a guest
+	if strings.Contains(client.Get("/whoami").Body, ada.AuthIdentifier()) {
+		t.Error("a sign-in over the limit signed the user in")
+	}
+}
+
+// Each attempt counts before its password is checked, so attempts sent at
+// once can't all slip past the limit while their passwords are checked.
+func TestAttemptsSentAtOnceStayWithinTheLimit(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.SignInLimit(rate.PerMinute(2))))
+	ada := createUser(t, client, "ada@example.com")
+
+	browsers := make([]*laraveltest.Client, 8)
+	forms := make([]url.Values, len(browsers))
+	for i := range browsers {
+		browsers[i] = client.NewBrowser()
+		forms[i] = filledForm(t, browsers[i], "/admin/login", ada.Email, "wrong")
+	}
+	var sent sync.WaitGroup
+	for i, browser := range browsers {
+		sent.Go(func() { browser.WithoutRedirects().Post("/admin/login", forms[i]) })
+	}
+	sent.Wait()
+
+	checked := 0
+	for _, browser := range browsers {
+		page := browser.Get("/admin/login")
+		switch {
+		case strings.Contains(page.Body, "These credentials do not match our records."):
+			checked++
+		case !strings.Contains(page.Body, "Too many login attempts"):
+			t.Fatalf("an attempt got neither the wrong password's error nor the limit's:\n%s", page.Body)
+		}
+	}
+	if checked != 2 {
+		t.Errorf("%d of %d attempts sent at once had their password checked, want the limit's 2", checked, len(browsers))
+	}
+}
+
+// The limit ignores accents in the address, as Laravel's does: MySQL's
+// default collations find ada@example.com for àda@example.com, so each
+// spelling mustn't bring guesses of its own.
+func TestTheLimitIgnoresAccents(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.SignInLimit(rate.PerMinute(2))))
+	ada := createUser(t, client, "ada@example.com")
+
+	signIn(t, client, "/admin/login", "àda@example.com", "wrong")
+	signIn(t, client, "/admin/login", "ÁDA@example.com", "wrong")
 	signIn(t, client, "/admin/login", ada.Email, password)
 	client.Get("/admin/login").AssertSee("Too many login attempts")
 	client.Get("/whoami").AssertSee("laravel: user ") // no ID: still a guest
