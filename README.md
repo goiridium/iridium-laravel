@@ -3,7 +3,7 @@
 Serves [Iridium](https://goiridium.dev) admin panels inside a [Laravel for Go](https://github.com/laravel/go-framework)
 app, as a Laravel package. Iridium core does not import Laravel; this module imports both.
 
-Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.3.0` and
+Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.4.0` and
 Iridium `v0.4.0-alpha.2`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
 
 ## Install

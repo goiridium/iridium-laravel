@@ -5,6 +5,9 @@ builds the plugin, person or agent. The phases are in order, and each one says w
 four research reports behind it are in [`research/`](research/); where a report and this plan differ, the plan is
 right (§13 lists where).
 
+Since then the plugin has moved to `go.laravel.com` v0.4.0 and Iridium v0.4.0-alpha.2. Paths and line numbers below
+are still those of the versions above; a passage that v0.4.0 changed says so.
+
 **Markings**
 
 - **[V]** verified for this plan: read in the source, or run in the demo.

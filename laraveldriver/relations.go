@@ -75,7 +75,7 @@ func (d *Driver[T]) Saves[R any](relation string) *Driver[T] {
 func ownedRows[T, R any](r *relation, related *meta) *saver[T] {
 	create := func(ctx context.Context, item *T) error {
 		for _, row := range rowsOf[R](fieldOf(item, r.index)) {
-			if err := model.CreateRelated(ctx, item, r.name, row); err != nil {
+			if err := model.CreateRelated(ctx, item, row, r.name); err != nil {
 				return err
 			}
 		}
@@ -100,7 +100,7 @@ func ownedRows[T, R any](r *relation, related *meta) *saver[T] {
 		for _, row := range rowsOf[R](current) {
 			key, zero := related.keyOf(reflect.ValueOf(row))
 			if zero {
-				if err := model.CreateRelated(ctx, stored, r.name, row); err != nil {
+				if err := model.CreateRelated(ctx, stored, row, r.name); err != nil {
 					return err
 				}
 				continue
@@ -115,7 +115,7 @@ func ownedRows[T, R any](r *relation, related *meta) *saver[T] {
 			kept[key] = true
 			// The row's foreign key is the record's, so the update doesn't
 			// move the row to another record.
-			if err := model.Relate(stored, r.name, row); err != nil {
+			if err := model.Relate(stored, row, r.name); err != nil {
 				return err
 			}
 			if err := model.Update(ctx, before, related.values(reflect.ValueOf(row).Elem())); err != nil {

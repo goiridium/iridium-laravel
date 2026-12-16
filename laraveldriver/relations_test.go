@@ -117,9 +117,9 @@ func seed(t *testing.T, conn *db.DB) (ada, bob Author, post Post) {
 	must(t, model.Create(ctx, &bob))
 	post.AuthorID = ada.ID
 	must(t, model.Create(ctx, &post))
-	must(t, model.CreateRelated(ctx, &post, "comments", &Comment{Body: "nice", AuthorID: bob.ID}))
-	must(t, model.CreateRelated(ctx, &post, "comments", &Comment{Body: "thanks", AuthorID: ada.ID}))
-	must(t, model.CreateRelated(ctx, &post, "summary", &Summary{Text: "about the first post"}))
+	must(t, model.CreateRelated(ctx, &post, &Comment{Body: "nice", AuthorID: bob.ID}, "comments"))
+	must(t, model.CreateRelated(ctx, &post, &Comment{Body: "thanks", AuthorID: ada.ID}, "comments"))
+	must(t, model.CreateRelated(ctx, &post, &Summary{Text: "about the first post"}, "summary"))
 	return ada, bob, post
 }
 
@@ -431,7 +431,7 @@ func TestCustomQueries(t *testing.T) {
 	posts := laraveldriver.New[Post]().On(conn).
 		WithFilter("author", func(q *B, f driver.Filter) *B { return q.WhereRelationEq("author", "name", f.Get()) }).
 		WithSearch("Author.Name", func(q *B, s driver.Search) *B {
-			return q.WhereHas[Author]("author", func(a *model.Builder[Author]) *model.Builder[Author] {
+			return q.HasWhere[Author]("author", func(a *model.Builder[Author]) *model.Builder[Author] {
 				return a.WhereLike("name", "%"+s.Value+"%", false)
 			})
 		}).
