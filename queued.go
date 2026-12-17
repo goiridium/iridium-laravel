@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"go.laravel.com/log"
 	"go.laravel.com/queue"
 	"go.laravel.com/workflow"
 
@@ -60,8 +61,18 @@ func (c batchFailed) Catch(ctx context.Context, batch *queue.Batch, _ error) err
 	return finished(ctx, c.Done, false, batch.Name)
 }
 
-// doneAttribute is the workflow attribute StartWorkflow keeps Done in.
-const doneAttribute = "iridium.done"
+const (
+	// doneAttribute is the workflow attribute StartWorkflow keeps Done in, as
+	// JSON. A Done too long for it goes in a hidden context value of the same
+	// name, which a run carries at any length, and the attribute is
+	// doneInContext. The attribute still says whose Done it is: the workflows
+	// a run's steps start inherit its context, but not its attributes.
+	doneAttribute = "iridium.done"
+	doneInContext = "context"
+	// attributeLength is how many characters Laravel's table keeps of an
+	// attribute's value. A string has at least as many bytes.
+	attributeLength = 255
+)
 
 // StartWorkflow starts wf, as workflow.Start does. When the run completes,
 // done.UserID is told done.Title; when it fails or is cancelled,
@@ -71,10 +82,18 @@ func StartWorkflow(ctx context.Context, wf any, done Done) (workflow.RunID, erro
 	if err != nil {
 		return "", fmt.Errorf("iridium: StartWorkflow's Done: %w", err)
 	}
-	return workflow.Attribute(doneAttribute, string(encoded)).Start(ctx, wf)
+	kept := string(encoded)
+	if len(kept) > attributeLength {
+		// As JSON already: Laravel's encoder refuses text that isn't valid
+		// UTF-8, such as a title cut inside a character.
+		ctx = log.WithHidden(ctx, doneAttribute, json.RawMessage(encoded))
+		kept = doneInContext
+	}
+	return workflow.Attribute(doneAttribute, kept).Start(ctx, wf)
 }
 
-// runCompleted, runFailed and runCancelled listen for the end of a run.
+// runCompleted, runFailed and runCancelled listen for the end of a run, with
+// the context values it started with.
 func runCompleted(ctx context.Context, e workflow.RunCompleted) error {
 	return runEnded(ctx, e.RunID, e.Workflow, true)
 }
@@ -93,12 +112,16 @@ func runEnded(ctx context.Context, id workflow.RunID, name string, ok bool) erro
 	if err != nil || !found {
 		return reported(ctx, err)
 	}
-	raw, started := info.Attributes[doneAttribute]
+	kept, started := info.Attributes[doneAttribute]
 	if !started {
 		return nil
 	}
+	encoded := json.RawMessage(kept)
+	if kept == doneInContext {
+		encoded, _ = log.Hidden[json.RawMessage](ctx, doneAttribute)
+	}
 	var done Done
-	if err := json.Unmarshal([]byte(raw), &done); err != nil {
+	if err := json.Unmarshal(encoded, &done); err != nil {
 		return reported(ctx, fmt.Errorf("iridium: workflow run %s's Done: %w", id, err))
 	}
 	return finished(ctx, done, ok, name)

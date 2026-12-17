@@ -952,7 +952,8 @@ serves one Iridium app).
   run either way. On a real queue nothing happens until a worker runs, and the callbacks travel with the batch: the
   plugin registers them with `app.Jobs`.
 - **Workflows keep `Done` as a run attribute**, read back by listeners on `RunCompleted`, `RunFailed` and
-  `RunCancelled`.
+  `RunCancelled`. Laravel's table holds an attribute to 255 characters, so a longer `Done` goes in the run's hidden
+  context values, and the attribute says so: what a run's steps start inherits its context, but not its attributes.
 - **A selection keeps only the rows the user can see:** the driver's scope drops the others from `ctx.Models`, so
   publishing another author's draft is a no-op, not a 403. Publishing their published post is refused.
 - **The demo's `Done` has no `Refresh`:** `Live[Post]` refreshes the table as each post is saved.
