@@ -55,7 +55,7 @@ type Topic struct {
 
 	ID       uint
 	Name     string
-	Articles []Article `model:"morphed_by_many,name=topicable"`
+	Articles []Article `model:"morphed_by_many,name=topicable" form:"-"`
 }
 
 // library opens a database with the articles' tables, and creates four tags
