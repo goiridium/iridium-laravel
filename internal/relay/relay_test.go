@@ -2,8 +2,11 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,6 +47,18 @@ func database(t *testing.T) context.Context {
 		laraveltest.Env(map[string]string{"APP_ENV": "testing", "DATABASE_URL": "sqlite:storage/test.sqlite"}),
 		laraveltest.RefreshDatabase)
 	return client.Context()
+}
+
+// limitedDatabase is a database whose table refuses more than the 65,535
+// bytes that a text column holds on MySQL and MariaDB. SQLite's has no limit.
+func limitedDatabase(t *testing.T) context.Context {
+	t.Helper()
+	ctx := database(t)
+	_, err := db.Exec(ctx, `create trigger limit_envelopes before insert on `+Table+`
+		when length(cast(new.envelopes as blob)) > 65535
+		begin select raise(abort, 'Data too long for column ''envelopes'''); end`)
+	must(t, err)
+	return ctx
 }
 
 func notice(text string) sse.Envelope {
@@ -156,6 +171,112 @@ func TestMessagesGoInBatches(t *testing.T) {
 	must(t, server.Poll(ctx))
 	if len(server.delivered) != 2*batch+1 {
 		t.Errorf("delivered %d messages", len(server.delivered))
+	}
+}
+
+// A toast carries its HTML, so fewer than a batch of them fill a row. The rest
+// go in the next rows, and hold up nothing sent after them.
+func TestABurstOfToastsGoesInRowsTheTableHolds(t *testing.T) {
+	ctx := limitedDatabase(t)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	toast := notice(strings.Repeat("é", 300)) // over 1,200 bytes in a row
+	for range batch {
+		worker.Publish(toast)
+	}
+	must(t, worker.Flush(ctx))
+	worker.Publish(refresh("posts"))
+	must(t, worker.Flush(ctx))
+	must(t, server.Poll(ctx))
+	if n := len(server.delivered); n != batch+1 || server.delivered[0] != toast || server.delivered[batch] != refresh("posts") {
+		t.Errorf("delivered %d messages, want %d toasts, then the refresh", n, batch)
+	}
+	if server.resyncs != 0 {
+		t.Errorf("resynced %d times, with nothing dropped", server.resyncs)
+	}
+}
+
+func TestARowTakesAllTheBytesTheTableHolds(t *testing.T) {
+	for _, c := range []struct{ bytes, rows int }{{65_535, 1}, {65_536, 2}} {
+		t.Run(fmt.Sprint(c.bytes), func(t *testing.T) {
+			ctx := limitedDatabase(t)
+			worker := newProcess()
+			two := []sse.Envelope{{Content: "first"}, {Content: "second"}}
+			encoded, err := json.Marshal(two)
+			must(t, err)
+			two[1].Content += strings.Repeat("a", c.bytes-len(encoded))
+			worker.Publish(two[0])
+			worker.Publish(two[1])
+			must(t, worker.Flush(ctx))
+			rows, err := db.Table(Table).Count(ctx)
+			must(t, err)
+			if int(rows) != c.rows {
+				t.Errorf("%d rows for two messages of %d bytes together, want %d", rows, c.bytes, c.rows)
+			}
+		})
+	}
+}
+
+// A message the table can't hold would fail every write: it's dropped and
+// reported, the servers resync, and the messages around it go on.
+func TestAMessageTooLargeForTheTableIsDropped(t *testing.T) {
+	ctx := limitedDatabase(t)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	worker.Publish(notice("before"))
+	worker.Publish(sse.Envelope{Content: `{"type":"chart","payload":"` + strings.Repeat("a", 65_535) + `"}`})
+	worker.Publish(notice("after"))
+	if err := worker.Flush(ctx); !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrUnwritten) || !strings.Contains(err.Error(), "chart") {
+		t.Errorf("Flush = %v, want the chart message reported, and nothing else", err)
+	}
+	must(t, worker.Flush(ctx))
+	must(t, server.Poll(ctx))
+	if got := server.contents(); !slices.Equal(got, []string{notice("before").Content, notice("after").Content}) {
+		t.Errorf("delivered %d messages, want the two around the large one", len(got))
+	}
+	if server.resyncs != 1 {
+		t.Errorf("resynced %d times, want once for the dropped message", server.resyncs)
+	}
+}
+
+// Without strict mode, MySQL cuts a message too large for the column instead
+// of refusing it. The servers can't read that row: they resync, and go on.
+func TestARowThatCantBeReadMakesTheServerResync(t *testing.T) {
+	ctx := database(t)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	must(t, db.Table(Table).Insert(ctx, db.Values{
+		"origin": worker.Origin(), "created_at": time.Now().UTC(),
+		"envelopes": `[{"content":"{\"type\":\"chart\",\"payload\":\"aaaa`,
+	}))
+	worker.Publish(notice("after"))
+	must(t, worker.Flush(ctx))
+	if err := server.Poll(ctx); err == nil {
+		t.Error("Poll reported nothing about the row")
+	}
+	must(t, server.Poll(ctx))
+	if got := server.contents(); !slices.Equal(got, []string{notice("after").Content}) || server.resyncs != 1 {
+		t.Errorf("delivered %q and resynced %d times, want the message after the row and 1 resync", got, server.resyncs)
+	}
+}
+
+// Postgres and SQLite hold a message of any size: a large one waits out a
+// failed write like the others, then goes.
+func TestALargeMessageGoesWhereTheTableHoldsIt(t *testing.T) {
+	ctx := database(t)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	large := notice(strings.Repeat("a", 65_535))
+	worker.Publish(large)
+	must(t, schema.Rename(ctx, Table, "away"))
+	if err := worker.Flush(ctx); !errors.Is(err, ErrUnwritten) || errors.Is(err, ErrTooLarge) {
+		t.Errorf("Flush = %v, want the message kept for the next", err)
+	}
+	must(t, schema.Rename(ctx, "away", Table))
+	must(t, worker.Flush(ctx))
+	must(t, server.Poll(ctx))
+	if len(server.delivered) != 1 || server.delivered[0] != large || server.resyncs != 0 {
+		t.Errorf("delivered %d messages and resynced %d times, want the large one and no resync", len(server.delivered), server.resyncs)
 	}
 }
 

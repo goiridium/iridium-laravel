@@ -768,6 +768,9 @@ Both done, 2026-12-10, in `demo/tests/e2e`, with real processes and a real event
   saw and skips the ones it delivered; a server starts reading where the table ended at its first poll.
 - **The relay coalesces refreshes** the way a stream's queue does, and keeps at most 1,000 waiting messages; past
   that it drops the oldest and the servers resync. A server whose last poll was over a minute ago resyncs too.
+- **A row holds at most 100 messages and 65,535 bytes,** all that a text column holds on MySQL and MariaDB: about 60
+  toasts, since each carries its HTML. A larger message goes in a row of its own. A database that refuses that row but
+  takes another can't hold the message, so the relay drops and reports it, and the servers resync.
 - **Toasts and notifications sit in the table for a minute**, which the docs say.
 - **`RelayRedis` is not built.** Q23 chose the outbox as the first transport, and it works wherever the app has a
   database. Redis can follow when an app needs lower latency: `Relay`, `Deliver` and `Resync` are all it needs.

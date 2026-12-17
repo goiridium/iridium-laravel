@@ -378,6 +378,8 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
 - **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).
 - **The relay is the database only.** A Redis relay can follow when an app needs lower latency; toasts and
   notifications sit in the relay table for a minute.
+- **On MySQL and MariaDB the relay can't carry a message over 64 KB,** as its table stores it; a toast takes about 1 KB
+  there. It drops and reports a larger one, and the other servers' browsers reload what they show.
 
 ## Demo
 
