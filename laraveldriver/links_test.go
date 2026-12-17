@@ -360,11 +360,27 @@ func TestSavesManyToManyTheUserSees(t *testing.T) {
 			}
 		}
 
-		// A guest's form holds the tags a guest sees.
+		// Every read, an edit's result included, holds the tags its user sees.
+		for who, want := range map[context.Context][]string{guest: {"news"}, staff: {"hidden", "news"}} {
+			one, err := articles.FindByID(who, fmt.Sprint(id), "Tags")
+			must(t, err)
+			several, err := articles.FindByIDs(who, []string{fmt.Sprint(id)}, "Tags")
+			must(t, err)
+			page, err := articles.Query(who, driver.Query{Limit: 10, Fields: []driver.Field{{Name: "Tags.Name"}}})
+			must(t, err)
+			edited, err := articles.Update(who, &Article{ID: id, Title: "First"})
+			must(t, err)
+			for read, article := range map[string]*Article{"FindByID": one, "FindByIDs": several[0], "Query": &page.Models[0], "Update": edited[0]} {
+				if got := namesOf(article.Tags); !slices.Equal(got, want) {
+					t.Errorf("%s as %v read the tags %q, want %q", read, who.Value(teamKey{}), got, want)
+				}
+			}
+		}
+
 		must(t, save(guest, func(a *Article) { a.Tags = []Tag{{ID: golang}} }))
 		links("a guest swapped news for go", hidden, golang)
-		must(t, save(guest, func(a *Article) { a.Title = "Renamed" }))
-		links("a guest's form held the hidden tag too", hidden, golang)
+		must(t, save(guest, func(a *Article) { a.Tags = append(a.Tags, Tag{ID: hidden}) }))
+		links("a guest's article held the hidden tag too", hidden, golang)
 		must(t, save(guest, func(a *Article) { a.Tags = nil }))
 		links("a guest removed every tag", hidden)
 

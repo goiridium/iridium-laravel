@@ -13,6 +13,9 @@ import (
 // saver saves the edits to one relationship registered with Saves.
 type saver[T any] struct {
 	rel *relation
+	// limit has q load only the related records its user sees; nil for a
+	// relationship without a scope.
+	limit func(ctx context.Context, q *model.Builder[T]) *model.Builder[T]
 	// create writes the rows a new record holds, once the record is
 	// created; nil for a relationship it creates nothing in.
 	create func(ctx context.Context, item *T) error
@@ -50,16 +53,16 @@ type saver[T any] struct {
 // fields reach them, and each row's hooks and events run. Laravel has no
 // reflection-based writes, which is why the driver needs R.
 //
-// visible limits which records of a many-to-many a user may link, as
-// WithQueryContext limits the driver's own records. Linking one outside it
-// is driver.ErrNotFound, and the links to those outside it stay:
+// visible limits which records of a many-to-many a user sees, as
+// WithQueryContext limits the driver's own records:
 //
 //	Saves[Tag]("Tags", func(ctx context.Context, q *model.Builder[Tag]) *model.Builder[Tag] {
 //		return q.WhereEq("team_id", teamOf(ctx))
 //	})
 //
-// Reads aren't limited: a form that shows the links leaves out the records
-// its user can't see.
+// The records the driver reads hold no others, so neither do their forms and
+// tables. Linking another is driver.ErrNotFound, and the links to the others
+// stay.
 //
 // Saves panics when T has no such relationship, when it doesn't hold R, or
 // when visible is given for one that isn't a many-to-many, since that's a
@@ -246,14 +249,17 @@ func links[T, R any](r *relation, related *meta, visible []func(context.Context,
 		}
 		return nil
 	}
-	// linkable returns the keys of the records with keys that exist and that
-	// the user sees.
-	linkable := func(ctx context.Context, keys []any) ([]any, error) {
-		q := model.Query[R]()
+	// seen keeps the records that the user sees.
+	seen := func(ctx context.Context, q *model.Builder[R]) *model.Builder[R] {
 		for _, scope := range visible {
 			q = q.Scope(func(b *model.Builder[R]) *model.Builder[R] { return scope(ctx, b) })
 		}
-		records, err := q.WhereIn(related.key.Column, keys).Get(ctx)
+		return q
+	}
+	// linkable returns the keys of the records with keys that exist and that
+	// the user sees.
+	linkable := func(ctx context.Context, keys []any) ([]any, error) {
+		records, err := seen(ctx, model.Query[R]()).WhereIn(related.key.Column, keys).Get(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -323,7 +329,13 @@ func links[T, R any](r *relation, related *meta, visible []func(context.Context,
 		}
 		return link(ctx, stored, without(wanted, linked))
 	}
-	return &saver[T]{rel: r, create: create, update: update}
+	sv := &saver[T]{rel: r, create: create, update: update}
+	if len(visible) > 0 {
+		sv.limit = func(ctx context.Context, q *model.Builder[T]) *model.Builder[T] {
+			return q.WithWhere(r.name, func(b *model.Builder[R]) *model.Builder[R] { return seen(ctx, b) })
+		}
+	}
+	return sv
 }
 
 // without returns the keys that are not among others.

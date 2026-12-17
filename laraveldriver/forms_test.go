@@ -1,6 +1,7 @@
 package laraveldriver_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -42,23 +43,28 @@ func saveArticle(ctx *ctxform.FormSubmit[Article]) error {
 	return err
 }
 
-// tagOptions offers every tag.
-func tagOptions(ctx *ctxform.Field[Article]) ([]collections.Pair[string, string], error) {
-	tags, err := model.Query[Tag]().OrderBy("name").Get(ctx.GetRequest().Context())
-	options := make([]collections.Pair[string, string], len(tags))
-	for i, tag := range tags {
-		options[i] = collections.Option(strconv.FormatUint(uint64(tag.ID), 10), tag.Name)
+// tagOptions offers the tags that visible keeps.
+func tagOptions(visible func(context.Context, *model.Builder[Tag]) *model.Builder[Tag]) func(*ctxform.Field[Article]) ([]collections.Pair[string, string], error) {
+	return func(ctx *ctxform.Field[Article]) ([]collections.Pair[string, string], error) {
+		reqCtx := ctx.GetRequest().Context()
+		tags, err := visible(reqCtx, model.Query[Tag]()).OrderBy("name").Get(reqCtx)
+		options := make([]collections.Pair[string, string], len(tags))
+		for i, tag := range tags {
+			options[i] = collections.Option(strconv.FormatUint(uint64(tag.ID), 10), tag.Name)
+		}
+		return options, err
 	}
-	return options, err
 }
 
+func everyTag(_ context.Context, q *model.Builder[Tag]) *model.Builder[Tag] { return q }
+
 // tagRows edits an article's tags as rows, each with a select of the tag.
-func tagRows(d driver.IDriver[Article]) *form.FormDefinitionResolvable[Article] {
-	return form.New[Article](d).ID("rows").
+func tagRows(visible func(context.Context, *model.Builder[Tag]) *model.Builder[Tag]) *form.FormDefinitionResolvable[Article] {
+	return form.New[Article](laraveldriver.New[Article]().Saves[Tag]("Tags", visible)).ID("rows").
 		Schema(
 			fields.NewInput[Article]("Title"),
 			repeater.NewRepeater[Article]("Tags").Deletable().Schema(
-				fields.NewSelect[Article]("ID").Label("Tag").Required().OptionsFn(tagOptions),
+				fields.NewSelect[Article]("ID").Label("Tag").Required().OptionsFn(tagOptions(visible)),
 			),
 		).
 		Action(saveArticle)
@@ -66,11 +72,11 @@ func tagRows(d driver.IDriver[Article]) *form.FormDefinitionResolvable[Article] 
 
 // tagPicks edits an article's tags with one select, which fills itself from
 // them and puts those picked on the article.
-func tagPicks(d driver.IDriver[Article]) *form.FormDefinitionResolvable[Article] {
-	return form.New[Article](d).ID("picks").
+func tagPicks() *form.FormDefinitionResolvable[Article] {
+	return form.New[Article](laraveldriver.New[Article]().Saves[Tag]("Tags")).ID("picks").
 		Schema(
 			fields.NewInput[Article]("Title"),
-			fields.NewSelect[Article]("TagIDs").Label("Tags").Nullable().Multiple().OptionsFn(tagOptions).
+			fields.NewSelect[Article]("TagIDs").Label("Tags").Nullable().Multiple().OptionsFn(tagOptions(everyTag)).
 				Relationship(field.Relationship{Name: "Tags"}),
 		).
 		FillState(func(ctx *ctxform.FormSubmit[Article]) error {
@@ -108,8 +114,8 @@ func tagPicks(d driver.IDriver[Article]) *form.FormDefinitionResolvable[Article]
 }
 
 // shownTag shows a tag of an article that its FillModel reads without them.
-func shownTag(d driver.IDriver[Article]) *form.FormDefinitionResolvable[Article] {
-	return form.New[Article](d).ID("shown").
+func shownTag() *form.FormDefinitionResolvable[Article] {
+	return form.New[Article](laraveldriver.New[Article]().Saves[Tag]("Tags")).ID("shown").
 		FillModel(func(ctx *ctxform.FormSubmit[Article]) (*Article, error) {
 			article, err := model.Query[Article]().Find(ctx.GetRequest().Context(), ctx.TargetID)
 			return &article, err
@@ -120,12 +126,16 @@ func shownTag(d driver.IDriver[Article]) *form.FormDefinitionResolvable[Article]
 
 // articleForms is a panel with each form, to create an article or edit one.
 func articleForms(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
-	d := laraveldriver.New[Article]().Saves[Tag]("Tags")
 	var items []pages.IPanelItem
-	for name, build := range map[string]func(driver.IDriver[Article]) *form.FormDefinitionResolvable[Article]{"rows": tagRows, "picks": tagPicks, "shown": shownTag} {
+	for name, build := range map[string]func() *form.FormDefinitionResolvable[Article]{
+		"rows":  func() *form.FormDefinitionResolvable[Article] { return tagRows(everyTag) },
+		"guest": func() *form.FormDefinitionResolvable[Article] { return tagRows(visibleTags) },
+		"picks": tagPicks,
+		"shown": shownTag,
+	} {
 		items = append(items,
-			pages.NewPanelFormPage[Article](name+" create", name+"/create", build(d)).Operation(enum.FormOperationCreate.String()),
-			pages.NewPanelFormRecordPage[Article](name+" edit", name+"/{id}/edit", build(d)).Operation(enum.FormOperationEdit.String()),
+			pages.NewPanelFormPage[Article](name+" create", name+"/create", build()).Operation(enum.FormOperationCreate.String()),
+			pages.NewPanelFormRecordPage[Article](name+" edit", name+"/{id}/edit", build()).Operation(enum.FormOperationEdit.String()),
 		)
 	}
 	p := panel.New(mux).ID("admin").Path("admin").PanelItems(items...).
@@ -221,6 +231,14 @@ func TestFormsSaveManyToMany(t *testing.T) {
 	rows.Set("Tags[2].ID", fmt.Sprint(hidden))
 	f.send("action", rows)
 	expect("a row added", "Rows", news, golang, hidden)
+
+	// A guest can't see the hidden tag: their form has no row for it.
+	f = open(t, client, edit("guest"))
+	if got := len(itemID.FindAllString(f.body, -1)); got != 2 {
+		t.Errorf("a guest's form has %d rows, want the 2 tags they see", got)
+	}
+	f.send("action", url.Values{"Title": {"By a guest"}, "Tags[0].ID": {fmt.Sprint(news)}, "Tags[1].ID": {fmt.Sprint(golang)}})
+	expect("saved by a guest", "By a guest", news, golang, hidden)
 
 	f = open(t, client, edit("rows"))
 	var remove []formstate.StructuralCommand

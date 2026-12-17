@@ -119,7 +119,7 @@ func (d *Driver[T]) update(ctx context.Context, s *settings[T], item *T, owned [
 			return fmt.Errorf("%s: relationship %s: %w", op, sv.rel.field, err)
 		}
 	}
-	reloaded, err := d.scoped(ctx, s).With(loads...).Where(d.meta.key.Column, "=", key).First(ctx)
+	reloaded, err := s.load(ctx, d.scoped(ctx, s), loads).Where(d.meta.key.Column, "=", key).First(ctx)
 	if notFound(err) {
 		// The edit moved the record out of the scopes, such as to another
 		// team: the transaction rolls it back.

@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/goiridium/iridium/core/driver"
@@ -266,6 +268,19 @@ func (d *Driver[T]) relations(paths []string) []string {
 	return out
 }
 
+// load has q load the relationships with these paths (Laravel's names), each
+// within the scope it was registered with (see Saves).
+func (s *settings[T]) load(ctx context.Context, q *model.Builder[T], paths []string) *model.Builder[T] {
+	q = q.With(paths...)
+	for _, sv := range s.savers {
+		names := func(path string) bool { return path == sv.rel.name || strings.HasPrefix(path, sv.rel.name+".") }
+		if sv.limit != nil && slices.ContainsFunc(paths, names) {
+			q = sv.limit(ctx, q)
+		}
+	}
+	return q
+}
+
 // Query returns a page of the records the query matches, within the
 // driver's scopes, with the relationships its fields read loaded.
 func (d *Driver[T]) Query(ctx context.Context, request driver.Query) (page *driver.Page[T], err error) {
@@ -297,7 +312,7 @@ func (d *Driver[T]) Query(ctx context.Context, request driver.Query) (page *driv
 			loads = append(loads, path)
 		}
 	}
-	models, err := q.With(loads...).Offset(max(request.Offset, 0)).Limit(max(request.Limit, 1)).Get(ctx)
+	models, err := s.load(ctx, q, loads).Offset(max(request.Offset, 0)).Limit(max(request.Limit, 1)).Get(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +455,7 @@ func (d *Driver[T]) FindByID(ctx context.Context, id string, relations ...string
 	if !ok {
 		return nil, fmt.Errorf("item with ID %s %w", id, driver.ErrNotFound)
 	}
-	record, err := d.scoped(ctx, &s).With(d.relations(relations)...).Where(d.meta.key.Column, "=", key).First(ctx)
+	record, err := s.load(ctx, d.scoped(ctx, &s), d.relations(relations)).Where(d.meta.key.Column, "=", key).First(ctx)
 	if notFound(err) {
 		return nil, fmt.Errorf("item with ID %s %w: %w", id, driver.ErrNotFound, err)
 	}
@@ -473,7 +488,7 @@ func (d *Driver[T]) FindByIDs(ctx context.Context, ids []string, relations ...st
 	if len(keys) == 0 {
 		return []*T{}, nil
 	}
-	records, err := d.scoped(ctx, &s).With(d.relations(relations)...).WhereIn(d.meta.key.Column, keys).Get(ctx)
+	records, err := s.load(ctx, d.scoped(ctx, &s), d.relations(relations)).WhereIn(d.meta.key.Column, keys).Get(ctx)
 	if err != nil {
 		return nil, err
 	}
