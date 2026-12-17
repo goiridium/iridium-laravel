@@ -335,8 +335,9 @@ func TestAdminsSeeThePosts(t *testing.T) {
 The plugin's own checks are `go test -race ./...` here and in `demo/`, and `scripts/check-serve.sh`, which serves
 the built demo binary and checks what package tests can't: startup notices, a long event stream, a stalled form and
 stopping with a stream open. Setting `LARAVELDRIVER_POSTGRES_URL` (such as
-`postgres://postgres@localhost:5432/postgres`) also runs the driver's suites on Postgres; they create and drop
-databases of their own there. `internal/scaffold`'s tests build an application the commands installed into.
+`postgres://postgres@localhost:5432/postgres`) also runs the driver's suites and the tests of long messages on
+Postgres, in databases of their own: the driver's are dropped, and the other (`postgres_test_1`) stays for the next run.
+`internal/scaffold`'s tests build an application the commands installed into.
 
 `scripts/check-all.sh` runs all of them as CI does, leaving the demo's `.env`, database and binary alone. The test
 bench in [`testbench/`](testbench/compose.yaml) runs it in Docker with a Postgres of its own, so nothing is skipped:

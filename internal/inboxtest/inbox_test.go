@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
 	"go.laravel.com/feature"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
@@ -103,16 +105,31 @@ func (stamp) Middleware() []queue.Middleware {
 	return []queue.Middleware{iridiumlaravel.Progress("stamps")}
 }
 
-// flow is a workflow that ends at once, or fails when Fail is set.
+// flow is a workflow that ends at once, fails when Fail is set, or sleeps
+// for an hour when Sleep is.
 type flow struct {
-	Fail bool `json:"fail"`
+	Fail  bool `json:"fail"`
+	Sleep bool `json:"sleep"`
 }
 
 func (f flow) Handle(run *workflow.Run) error {
 	if f.Fail {
 		return workflow.Fatal(errors.New("flow: told to fail"))
 	}
+	if f.Sleep {
+		return run.Sleep(time.Hour)
+	}
 	return nil
+}
+
+// parent is a workflow whose step starts a flow.
+type parent struct{}
+
+func (parent) Handle(run *workflow.Run) error {
+	return run.Do("start a flow", func(ctx context.Context) error {
+		_, err := workflow.Start(ctx, flow{})
+		return err
+	})
 }
 
 // exports is a flag that is on while exportsOn is.
@@ -183,8 +200,9 @@ func serve(t *testing.T, with ...laraveltest.Option) *laraveltest.Client {
 		Migrations: migrations,
 		Packages:   []laravel.Package{plugin},
 		Jobs:       []any{stamp{}},
-		Workflows:  []any{flow{}},
+		Workflows:  []any{flow{}, parent{}},
 		Features:   []feature.Definition{exports},
+		Drivers:    []db.Driver{postgres.Driver},
 	}
 	env := laraveltest.Env(map[string]string{
 		"DATABASE_URL":   "sqlite:storage/test.sqlite",
@@ -447,6 +465,154 @@ func TestAWorkflowTellsWhoStartedItHowItEnded(t *testing.T) {
 	}
 	if sent := got.take(); !slices.Contains(sent, "refresh flows") {
 		t.Errorf("didn't refresh flows: %q", sent)
+	}
+}
+
+// postgresURL names a PostgreSQL server, as for laraveldriver's tests.
+const postgresURL = "LARAVELDRIVER_POSTGRES_URL"
+
+// onDatabases runs test with runs kept in the database: on SQLite, and on
+// PostgreSQL when postgresURL names a server.
+func onDatabases(t *testing.T, test func(t *testing.T, client *laraveltest.Client)) {
+	t.Run("SQLite", func(t *testing.T) {
+		client := serve(t, laraveltest.Env(map[string]string{"WORKFLOW_STORE": "database"}))
+		limitStrings(t, client)
+		test(t, client)
+	})
+	t.Run("PostgreSQL", func(t *testing.T) {
+		server := os.Getenv(postgresURL)
+		if server == "" {
+			t.Skipf("set %s to run it on PostgreSQL", postgresURL)
+		}
+		test(t, serve(t, laraveltest.Env(map[string]string{"WORKFLOW_STORE": "database", "DATABASE_URL": server})))
+	})
+}
+
+// limitStrings makes SQLite, which keeps a string of any length in a string
+// column, refuse one past the column's 255 characters as PostgreSQL and
+// MySQL do.
+func limitStrings(t *testing.T, client *laraveltest.Client) {
+	t.Helper()
+	ctx := client.Context()
+	conn := db.From(ctx)
+	tables, err := conn.Schema().Tables(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		columns, err := conn.Schema().Columns(ctx, table.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, column := range columns {
+			if column.Type != "varchar" {
+				continue
+			}
+			for _, write := range []string{"insert", "update"} {
+				if _, err := conn.Exec(ctx, fmt.Sprintf(`create trigger "limit_%[1]s_%[2]s_%[3]s" before %[3]s on "%[1]s"
+					when length(new."%[2]s") > 255 begin select raise(abort, '%[1]s.%[2]s: value too long'); end`,
+					table.Name, column.Name, write)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
+func TestAWorkflowsDoneHasNoLengthLimit(t *testing.T) {
+	onDatabases(t, func(t *testing.T, client *laraveltest.Client) {
+		ada := createUser(t, client, "Ada")
+		ctx := client.Context()
+		got := capture(t)
+		done := iridiumlaravel.Done{
+			UserID: strconv.FormatInt(ada.ID, 10),
+			Title:  "Published " + strings.Repeat("é", 200),
+			// Cut inside its last character, as slicing a string can.
+			Failed: ("Couldn't publish " + strings.Repeat("é", 200))[:400],
+		}
+		refreshes := []string{}
+		for i := range 40 {
+			done.Refresh = append(done.Refresh, fmt.Sprintf("posts-by-%d", i))
+			refreshes = append(refreshes, "refresh "+done.Refresh[i])
+		}
+		start := func(wf any) workflow.RunID {
+			t.Helper()
+			id, err := iridiumlaravel.StartWorkflow(ctx, wf, done)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		// told checks that the end of a run told Ada want, and refreshed each
+		// of done's components, once.
+		told := func(want string) {
+			t.Helper()
+			if inboxed := inbox(t, client, ada); !slices.Equal(inboxed, []string{want}) {
+				t.Errorf("Ada's inbox: %q, want %q", inboxed, want)
+			}
+			if _, err := db.Table(iridiumlaravel.NotificationsTable).Delete(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sent := slices.DeleteFunc(got.take(), func(s string) bool { return !strings.HasPrefix(s, "refresh ") })
+			if !slices.Equal(sent, refreshes) {
+				t.Errorf("sent %q, want %q", sent, refreshes)
+			}
+		}
+		failed := "danger: " + strings.ToValidUTF8(done.Failed, "\uFFFD")
+
+		start(flow{})
+		told("success: " + done.Title)
+		id := start(flow{Fail: true})
+		told(failed)
+		if retried, err := workflow.Retry(ctx, id); !retried || err != nil {
+			t.Fatalf("Retry: %t, %v", retried, err)
+		}
+		told(failed)
+		id = start(flow{Sleep: true})
+		if inboxed := inbox(t, client, ada); len(inboxed) != 0 {
+			t.Errorf("Ada's inbox while the run sleeps: %q", inboxed)
+		}
+		if cancelled, err := workflow.Cancel(ctx, id, "not needed"); !cancelled || err != nil {
+			t.Fatalf("Cancel: %t, %v", cancelled, err)
+		}
+		told(failed)
+
+		// The flow that parent's step starts inherits its context, and ends
+		// first, but the Done isn't the flow's.
+		start(parent{})
+		told("success: " + done.Title)
+
+		// Around the length that fits in an attribute.
+		done, refreshes = iridiumlaravel.Done{UserID: done.UserID}, []string{}
+		untitled, err := json.Marshal(done)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for length := 254; length <= 257; length++ {
+			done.Title = strings.Repeat("a", length-len(untitled))
+			start(flow{})
+			told("success: " + done.Title)
+		}
+	})
+}
+
+// A run started by an earlier version of the plugin may end long after an
+// upgrade: what it kept still tells its user.
+func TestAWorkflowStartedBeforeAnUpgradeStillTellsItsUser(t *testing.T) {
+	client := serve(t)
+	ada := createUser(t, client, "Ada")
+	got := capture(t)
+	kept := fmt.Sprintf(`{"user_id":"%d","title":"Flowed","failed":"The flow broke","refresh":["flows"]}`, ada.ID)
+	for _, wf := range []flow{{}, {Fail: true}} {
+		if _, err := workflow.Attribute("iridium.done", kept).Start(client.Context(), wf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if inboxed := inbox(t, client, ada); !slices.Equal(inboxed, []string{"success: Flowed", "danger: The flow broke"}) {
+		t.Errorf("Ada's inbox: %q", inboxed)
+	}
+	if sent := got.take(); countOf(sent, "refresh flows") != 2 {
+		t.Errorf("didn't refresh flows for both runs: %q", sent)
 	}
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check-all.sh runs every check the plugin has, as CI does: formatting, vet
 # and the race tests of the plugin and its demo, and scripts/check-serve.sh
-# against a freshly built demo. The driver's Postgres suites run too when
+# against a freshly built demo. The Postgres tests run too when
 # LARAVELDRIVER_POSTGRES_URL is set; testbench/ runs all of it in Docker,
 # with a Postgres of its own.
 #
@@ -25,7 +25,7 @@ fi
 
 step "plugin: vet and race tests"
 if [ -z "${LARAVELDRIVER_POSTGRES_URL:-}" ]; then
-	echo "LARAVELDRIVER_POSTGRES_URL isn't set: the driver's Postgres suites skip."
+	echo "LARAVELDRIVER_POSTGRES_URL isn't set: the Postgres tests skip."
 fi
 go vet ./...
 go test -count=1 -race ./...
