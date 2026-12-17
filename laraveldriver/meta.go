@@ -65,6 +65,11 @@ type relation struct {
 	options map[string]string
 }
 
+// manyToMany reports whether the relationship goes through a join table.
+func (r *relation) manyToMany() bool {
+	return r.kind == "belongs_to_many" || r.kind == "morph_to_many" || r.kind == "morphed_by_many"
+}
+
 // model returns the type of the model the relationship reads: related, or
 // the model that related embeds beside its join row, its one other field.
 func (r *relation) model() reflect.Type {

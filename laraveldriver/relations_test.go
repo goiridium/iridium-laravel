@@ -425,6 +425,9 @@ func TestSavesPanicsOnMistakes(t *testing.T) {
 		"another model":            func() { laraveldriver.New[Post]().Saves[Summary]("Comments") },
 		"not a relationship field": func() { laraveldriver.New[Post]().Saves[Author]("Title") },
 		"a type with a join row":   func() { laraveldriver.New[Article]().Saves[PlacedTag]("Placed") },
+		"a scope of a has_many": func() {
+			laraveldriver.New[Post]().Saves[Comment]("Comments", func(_ context.Context, q *model.Builder[Comment]) *model.Builder[Comment] { return q })
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

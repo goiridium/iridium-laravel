@@ -326,6 +326,61 @@ func TestSavesManyToManyWithItsJoinRows(t *testing.T) {
 	})
 }
 
+type teamKey struct{}
+
+// visibleTags are the tags anyone sees, and those of the user's team.
+func visibleTags(ctx context.Context, q *model.Builder[Tag]) *model.Builder[Tag] {
+	team, _ := ctx.Value(teamKey{}).(string)
+	return q.WhereEq("team", "").OrWhere("team", "=", team)
+}
+
+func TestSavesManyToManyTheUserSees(t *testing.T) {
+	t.Parallel()
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		tags, _ := library(t, conn)
+		news, golang, hidden, secret := tags[0].ID, tags[1].ID, tags[2].ID, tags[3].ID
+		articles := laraveldriver.New[Article]().On(conn).Saves[Tag]("Tags", visibleTags)
+		guest := driver.WithRelations(context.Background(), "Tags")
+		staff := context.WithValue(guest, teamKey{}, "staff")
+		created, err := articles.Create(staff, &Article{Title: "First", Tags: []Tag{{ID: news}, {ID: hidden}}})
+		must(t, err)
+		id := created[0].ID
+		save := func(ctx context.Context, change func(*Article)) error {
+			t.Helper()
+			article, err := articles.FindByID(ctx, fmt.Sprint(id), "Tags")
+			must(t, err)
+			change(article)
+			_, err = articles.Update(ctx, article)
+			return err
+		}
+		links := func(what string, want ...uint) {
+			t.Helper()
+			if got := linkedTags(t, conn, id); !slices.Equal(got, want) {
+				t.Fatalf("%s: the tags are %v, want %v", what, got, want)
+			}
+		}
+
+		// A guest's form holds the tags a guest sees.
+		must(t, save(guest, func(a *Article) { a.Tags = []Tag{{ID: golang}} }))
+		links("a guest swapped news for go", hidden, golang)
+		must(t, save(guest, func(a *Article) { a.Title = "Renamed" }))
+		links("a guest's form held the hidden tag too", hidden, golang)
+		must(t, save(guest, func(a *Article) { a.Tags = nil }))
+		links("a guest removed every tag", hidden)
+
+		if err := save(guest, func(a *Article) { a.Tags = append(a.Tags, Tag{ID: secret}) }); !errors.Is(err, driver.ErrNotFound) {
+			t.Errorf("a guest linked a tag they can't see: %v", err)
+		}
+		links("the link was refused", hidden)
+		if _, err := articles.Create(guest, &Article{Title: "Second", Tags: []Tag{{ID: secret}}}); !errors.Is(err, driver.ErrNotFound) {
+			t.Errorf("a guest created an article with a tag they can't see: %v", err)
+		}
+
+		must(t, save(staff, func(a *Article) { a.Tags = []Tag{{ID: secret}} }))
+		links("the staff swapped hidden for secret", secret)
+	})
+}
+
 // A relationship with a scope of its own links only what it then reads.
 func TestSavesManyToManyWithinItsScope(t *testing.T) {
 	t.Parallel()

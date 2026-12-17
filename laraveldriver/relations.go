@@ -50,9 +50,21 @@ type saver[T any] struct {
 // fields reach them, and each row's hooks and events run. Laravel has no
 // reflection-based writes, which is why the driver needs R.
 //
-// Saves panics when T has no such relationship, or when it doesn't hold R,
-// since that's a mistake in the program.
-func (d *Driver[T]) Saves[R any](relation string) *Driver[T] {
+// visible limits which records of a many-to-many a user may link, as
+// WithQueryContext limits the driver's own records. Linking one outside it
+// is driver.ErrNotFound, and the links to those outside it stay:
+//
+//	Saves[Tag]("Tags", func(ctx context.Context, q *model.Builder[Tag]) *model.Builder[Tag] {
+//		return q.WhereEq("team_id", teamOf(ctx))
+//	})
+//
+// Reads aren't limited: a form that shows the links leaves out the records
+// its user can't see.
+//
+// Saves panics when T has no such relationship, when it doesn't hold R, or
+// when visible is given for one that isn't a many-to-many, since that's a
+// mistake in the program.
+func (d *Driver[T]) Saves[R any](relation string, visible ...func(context.Context, *model.Builder[R]) *model.Builder[R]) *Driver[T] {
 	r, ok := d.meta.relationByName[relation]
 	if !ok {
 		panic(fmt.Sprintf("laraveldriver: Saves: %s has no relationship %q", d.meta.typ.Name(), relation))
@@ -64,6 +76,9 @@ func (d *Driver[T]) Saves[R any](relation string) *Driver[T] {
 	if related.key == nil {
 		panic(fmt.Sprintf("laraveldriver: Saves: %s has no ID column", related.typ))
 	}
+	if len(visible) > 0 && !r.manyToMany() {
+		panic(fmt.Sprintf("laraveldriver: Saves: %s.%s is a %s relationship, and only a many-to-many takes a scope", d.meta.typ.Name(), r.field, r.kind))
+	}
 	var sv *saver[T]
 	switch r.kind {
 	case "has_many", "has_one":
@@ -71,7 +86,7 @@ func (d *Driver[T]) Saves[R any](relation string) *Driver[T] {
 	case "belongs_to":
 		sv = parentRow[T, R](d.meta, r, related)
 	case "belongs_to_many", "morph_to_many", "morphed_by_many":
-		sv = links[T, R](r, related)
+		sv = links[T](r, related, visible)
 	default:
 		panic(fmt.Sprintf("laraveldriver: Saves: %s.%s is a %s relationship, which the driver can't save yet", d.meta.typ.Name(), r.field, r.kind))
 	}
@@ -202,8 +217,8 @@ func parentRow[T, R any](parent *meta, r *relation, related *meta) *saver[T] {
 }
 
 // links saves a many-to-many relationship: which records the record is
-// linked to.
-func links[T, R any](r *relation, related *meta) *saver[T] {
+// linked to, of those that every scope in visible keeps.
+func links[T, R any](r *relation, related *meta, visible []func(context.Context, *model.Builder[R]) *model.Builder[R]) *saver[T] {
 	// row is the type the list holds: R, or one that holds R and its join row.
 	row := metaOf(r.related)
 	keysOf := func(item *T) ([]any, error) {
@@ -231,6 +246,23 @@ func links[T, R any](r *relation, related *meta) *saver[T] {
 		}
 		return nil
 	}
+	// linkable returns the keys of the records with keys that exist and that
+	// the user sees.
+	linkable := func(ctx context.Context, keys []any) ([]any, error) {
+		q := model.Query[R]()
+		for _, scope := range visible {
+			q = q.Scope(func(b *model.Builder[R]) *model.Builder[R] { return scope(ctx, b) })
+		}
+		records, err := q.WhereIn(related.key.Column, keys).Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		found := make([]any, len(records))
+		for i := range records {
+			found[i], _ = related.keyOf(reflect.ValueOf(&records[i]))
+		}
+		return found, nil
+	}
 	// link adds the join rows between item and the records with keys, and
 	// reads item's list back.
 	link := func(ctx context.Context, item *T, keys []any) error {
@@ -238,13 +270,9 @@ func links[T, R any](r *relation, related *meta) *saver[T] {
 			return nil
 		}
 		// A join table without foreign keys takes the ID of no record.
-		records, err := model.Query[R]().WhereIn(related.key.Column, keys).Get(ctx)
+		found, err := linkable(ctx, keys)
 		if err != nil {
 			return err
-		}
-		found := make([]any, len(records))
-		for i := range records {
-			found[i], _ = related.keyOf(reflect.ValueOf(&records[i]))
 		}
 		if err := allIn(found, keys); err != nil {
 			return err
@@ -282,7 +310,13 @@ func links[T, R any](r *relation, related *meta) *saver[T] {
 		if err != nil {
 			return err
 		}
-		if removed := without(linked, wanted); len(removed) > 0 {
+		removed := without(linked, wanted)
+		if len(removed) > 0 && len(visible) > 0 {
+			if removed, err = linkable(ctx, removed); err != nil {
+				return err
+			}
+		}
+		if len(removed) > 0 {
 			if _, err := model.DetachFrom(ctx, stored, r.name, removed...); err != nil {
 				return err
 			}
