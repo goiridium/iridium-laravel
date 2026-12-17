@@ -771,6 +771,10 @@ Both done, 2026-12-10, in `demo/tests/e2e`, with real processes and a real event
 - **A row holds at most 100 messages and 65,535 bytes,** all that a text column holds on MySQL and MariaDB: about 60
   toasts, since each carries its HTML. A larger message goes in a row of its own. A database that refuses that row but
   takes another can't hold the message, so the relay drops and reports it, and the servers resync.
+- **A row is JSON in ASCII,** with every other character escaped: a MySQL table that isn't in `utf8mb4` refuses an
+  emoji, and the row would hold up every later one. A message too large that way goes in UTF-8, which can be a third of
+  the size. Five of MySQL's character sets (`sjis`, `ucs2`, `utf16`, `utf16le`, `utf32`) take more than a byte for some
+  of ASCII, so a full row doesn't fit there and still holds up the rest, unless the table is converted to `utf8mb4`.
 - **Toasts and notifications sit in the table for a minute**, which the docs say.
 - **`RelayRedis` is not built.** Q23 chose the outbox as the first transport, and it works wherever the app has a
   database. Redis can follow when an app needs lower latency: `Relay`, `Deliver` and `Resync` are all it needs.
