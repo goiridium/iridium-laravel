@@ -226,7 +226,7 @@ func (p *Plugin) Register(app *laravel.Registrar) error {
 		app.Migrations(relay.Migration)
 	}
 	if p.inbox {
-		app.Migrations(notificationsMigration)
+		app.Migrations(notificationsMigration, notificationsTitleMigration)
 		app.NotificationChannels(NotificationChannel())
 	}
 	cfg := app.Config()

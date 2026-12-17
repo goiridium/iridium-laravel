@@ -47,6 +47,14 @@ var notificationsMigration = db.Migration{Name: "2026_12_10_000001_create_iridiu
 	})
 }}
 
+// notificationsTitleMigration makes room for a title of any length, which
+// Postgres and MySQL held to 255 characters.
+var notificationsTitleMigration = db.Migration{Name: "2026_12_16_000000_widen_title_in_iridium_notifications_table", Run: func(ctx context.Context) error {
+	return schema.Alter(ctx, NotificationsTable, func(table *schema.Blueprint) {
+		table.Text("title").Change()
+	})
+}}
+
 // inboxCentre is the centre Notifications installs: Iridium's, on the
 // plugin's store.
 func inboxCentre() notification.PersistedCentre {

@@ -596,6 +596,38 @@ func TestAWorkflowsDoneHasNoLengthLimit(t *testing.T) {
 	})
 }
 
+func TestATitleHasNoLengthLimit(t *testing.T) {
+	onDatabases(t, func(t *testing.T, client *laraveltest.Client) {
+		ada := createUser(t, client, "Ada")
+		ctx := client.Context()
+		title := strings.Repeat("Published posts. ", 20)
+		done := iridiumlaravel.Done{UserID: strconv.FormatInt(ada.ID, 10), Title: title}
+		for how, send := range map[string]func() error{
+			"a notification": func() error {
+				return lnotification.Send(ctx, note{iridiumlaravel.Message{Title: title, Type: "success", Inbox: true}}, &ada)
+			},
+			"a batch": func() error {
+				_, err := iridiumlaravel.DispatchBatch(ctx, "Stamp", []any{stamp{Name: "a"}}, done)
+				return err
+			},
+			"a workflow": func() error {
+				_, err := iridiumlaravel.StartWorkflow(ctx, flow{}, done)
+				return err
+			},
+		} {
+			if err := send(); err != nil {
+				t.Errorf("%s: %v", how, err)
+			}
+			if inboxed := inbox(t, client, ada); !slices.Equal(inboxed, []string{"success: " + title}) {
+				t.Errorf("Ada's inbox after %s: %q", how, inboxed)
+			}
+			if _, err := db.Table(iridiumlaravel.NotificationsTable).Delete(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
 // A run started by an earlier version of the plugin may end long after an
 // upgrade: what it kept still tells its user.
 func TestAWorkflowStartedBeforeAnUpgradeStillTellsItsUser(t *testing.T) {

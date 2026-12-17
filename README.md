@@ -18,8 +18,8 @@ laravel serve   # then open /admin
 `install` writes an admin panel at `/admin` (`iridium/panels`) with a user menu to log out, lists the plugin in `bootstrap/app.go` by editing its
 syntax tree, and adds the `iridium-admin-panels` agent skill to `.agents/skills/` and `AGENTS.md`. When `models.User`
 is a Laravel user (it has `auth.Authenticatable`'s methods), the panels sign users in with Laravel's session. It keeps
-files that are there; `--force` writes them again. After upgrading the plugin, `laravel iridium:install --skill`
-writes the skill again and changes nothing else.
+files that are there; `--force` writes them again. After upgrading the plugin, `laravel migrate` brings its own tables
+up to date, and `laravel iridium:install --skill` writes the skill again and changes nothing else.
 
 `iridium:make-resource Post` writes `iridium/resources/post_resource` (a table, forms and pages on
 [`laraveldriver`](#models)), adds it to the admin panel's items, and runs `go generate` for the typed helpers Iridium's
