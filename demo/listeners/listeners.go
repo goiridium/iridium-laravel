@@ -7,6 +7,7 @@ import (
 	laravel "go.laravel.com"
 
 	iridiumlaravel "github.com/goiridium/iridium-laravel"
+	"github.com/goiridium/iridium-laravel/resources/failed_job_resource"
 
 	"app/models"
 )
@@ -19,4 +20,6 @@ var All = slices.Concat(
 	// Its edit form (ID "post") warns its editor when the post changes
 	// outside the panel.
 	iridiumlaravel.Track[models.Post]("post", func(p models.Post) string { return strconv.FormatInt(p.ID, 10) }),
+	// Its Failed jobs page refreshes whenever a job fails.
+	failed_job_resource.Live(),
 )

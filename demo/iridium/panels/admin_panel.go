@@ -14,9 +14,13 @@ import (
 	"go.laravel.com/model"
 
 	"github.com/goiridium/iridium-laravel/laraveldriver"
+	"github.com/goiridium/iridium-laravel/resources/failed_job_resource"
+	"github.com/goiridium/iridium-laravel/resources/workflow_run_resource"
 
 	"app/iridium/resources/post_resource"
 	"app/models"
+	"app/policies"
+	"app/workflows"
 )
 
 // NewAdminPanel builds the admin panel, served under /admin. Serve it from
@@ -34,6 +38,13 @@ func NewAdminPanel(mux *http.ServeMux) *panel.Panel {
 		PanelItems(
 			example.GetDefaultDashboard(),
 			post_resource.New(posts()),
+			failed_job_resource.New(policies.ManageQueues(),
+				failed_job_resource.ShowPayload(policies.ManageQueues())).
+				NavGroup("System"),
+			workflow_run_resource.New(policies.ManageQueues(),
+				workflow_run_resource.Workflows(workflows.All...),
+				workflow_run_resource.ShowData(policies.ManageQueues())).
+				NavGroup("System"),
 		).
 		// Every route of the panel, the login page included: recovery from
 		// panics, the security headers and CSRF protection. Iridium mounts no
