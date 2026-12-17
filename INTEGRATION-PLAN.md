@@ -273,6 +273,8 @@ The plugin is ported on `claude/iridium-core-redesign`, unbuilt and untested whi
 | `iridiumtest` | `laraveltest` helpers: the test database (`RefreshDatabase`), sign-in, CSRF token | 0–2 |
 | `migrations` | `migrations.All` for the plugin's own tables | 4, 7 |
 | `skill/` | the agent skill that the install command copies into apps | 9 |
+| `resources/failed_job_resource` | an admin page of the queue's failed jobs, with retry and delete | after 9 |
+| `resources/workflow_run_resource` | an admin page of the app's workflow runs, with retry and cancel | after 9 |
 
 The `laravel` prefix keeps these names clear of Iridium's own `driver`, `rules` and `files` packages.
 
@@ -1249,6 +1251,10 @@ Subpackages: `laraveldriver` (Phase 1), `laravelrules` (Phase 5: `ValidateWith`,
 `iridiumtest` (`New`, `NewFakeS3`). The relay's and the inbox's migrations are the plugin's own, registered by
 `RelayDatabase` and `Notifications`; `RelayRedis` isn't built. `cmd/iridium-laravel` does an application's first
 install.
+
+Since 2026-12-16, on `go.laravel.com` v0.4.0, two ready-made admin pages: `resources/failed_job_resource` (`New`,
+`ShowPayload`, `Live`) and `resources/workflow_run_resource` (`New`, `Workflows`, `ShowData`). Each is a package of its
+own, so an app compiles only the ones it adds to a panel.
 
 ## Appendix B: Laravel rules and their Iridium counterparts
 

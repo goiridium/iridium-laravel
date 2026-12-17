@@ -265,6 +265,37 @@ iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{
 
 `StartWorkflow` does the same for a workflow, and `Progress("posts")` as job middleware refreshes as each job lands.
 
+## Failed jobs and workflow runs
+
+Two ready-made sections manage what Laravel leaves to the command line. Add either to a panel:
+
+```go
+PanelItems(
+	failed_job_resource.New(policies.ManageQueues()).NavGroup("System"),
+	workflow_run_resource.New(policies.ManageQueues(),
+		workflow_run_resource.Workflows(workflows.All...)). // the workflow filter's choices
+		NavGroup("System"),
+)
+```
+
+| Package | Shows | Does |
+|---|---|---|
+| `resources/failed_job_resource` | The jobs the queue gave up on, the latest first, with a search; a page for each with its whole error | Retries and deletes jobs, one at a time or the selected ones; deletes them all |
+| `resources/workflow_run_resource` | The runs of the app's workflows, the newest first, filtered by status and workflow; a page for each with its steps | Retries a failed run from the step that failed; cancels an unfinished one, with a reason if you give it |
+
+- **Access:** `New` takes the Laravel ability that lets a user in, and panics without one. Every page and action checks
+  it: anyone else gets a 403, and no sidebar entry.
+- **Personal data:** job payloads, and what a workflow was started with and returned, are left out.
+  `failed_job_resource.ShowPayload(ability)` and `workflow_run_resource.ShowData(ability)` show them to the users a
+  second ability allows. Errors and a run's attributes always show, and can hold personal data too.
+- **Failed jobs** are all read at once, which is all Laravel's store offers, so keep the list short by scheduling
+  `queue:flush --hours=48`. Add `failed_job_resource.Live()` to the app's listeners to refresh the open table when a job
+  fails; from a worker, that takes [`RelayDatabase()`](#live-updates). A job of a cancelled batch can't be retried, since
+  a worker would discard it.
+- **Workflow runs** refresh every 10 seconds, and load more as the table scrolls, up to the newest 1,000 its filters
+  match. Laravel can't count, search or sort them. They need its workflow tables, from a migration that returns
+  `workflow.CreateTables(ctx)`.
+
 ## Feature flags and cache
 
 `Feature[*ctxpanel.PanelPage](features.Reports)` gates a page while a Laravel feature flag is on, and `Active(ctx,
@@ -351,14 +382,15 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
 
 `demo/` is the stock `laravel/go` skeleton with the plugin: a `Post` model with an owner, a policy, an image and a
 Laravel handler; its resource on `laraveldriver`, with live updates, validation from the handler's form struct, row and
-bulk actions (a bulk Publish runs as a queued batch) and an inbox. Run it:
+bulk actions (a bulk Publish runs as a queued batch), an inbox, and the failed jobs and workflow runs for its admins.
+Run it:
 
 ```sh
 cd demo
 cp .env.example .env && ./app key:generate   # after the first build
 # in .env: DATABASE_URL=sqlite:storage/database.sqlite, SERVER_PORT=8410
 go build . && ./app migrate && ./app db:seed && ./app serve
-./app queue:work   # in another terminal: runs the bulk actions' jobs
+./app queue:work   # in another terminal: runs the bulk actions' jobs, and the seeded ones, where the drafts' fail
 # http://localhost:8410/admin, seeded users test@example.com (admin) and author@example.com, password "password"
 ```
 

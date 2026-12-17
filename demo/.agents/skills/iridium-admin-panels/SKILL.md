@@ -1,6 +1,6 @@
 ---
 name: iridium-admin-panels
-description: Builds Iridium admin panels in a Laravel for Go app through the iridiumlaravel plugin: resources on laraveldriver, sign-in, policies, live updates, validation, files, notifications and queued bulk actions, and their tests. Use when adding or changing anything under iridium/, or the plugin's setup in bootstrap/app.go.
+description: Builds Iridium admin panels in a Laravel for Go app through the iridiumlaravel plugin: resources on laraveldriver, sign-in, policies, live updates, validation, files, notifications and queued bulk actions, the failed jobs and workflow runs pages, and their tests. Use when adding or changing anything under iridium/, or the plugin's setup in bootstrap/app.go.
 ---
 
 # Iridium admin panels (iridiumlaravel)
@@ -56,6 +56,13 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 - `Notifications()` gives users an inbox in the panels. From Laravel, send a notification whose `Messages` include `Channels: []any{iridiumlaravel.Message{Title: "...", Type: "success", Inbox: true, Toast: true}}`. From Iridium code, `notification.New("...").Persist(ctx, user)` with the request's context.
 - A bulk action queues its work: `iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{UserID: me.GetID(), Title: "Published 3 posts", Refresh: []string{"posts"}})`, or `StartWorkflow`. Jobs carry IDs, not models, and are in `jobs.All`. `Done`'s user is told in their inbox and with a toast; toast "queued" in the action itself with `notification.New("...").Send(ctx)`.
 - `iridiumlaravel.Progress("posts")` in a job's `Middleware() []queue.Middleware` refreshes those components as each job finishes.
+
+## Failed jobs and workflow runs
+
+- Two ready-made sections for a panel's `PanelItems`, in `github.com/goiridium/iridium-laravel/resources/`: `failed_job_resource.New(policies.ManageQueues()).NavGroup("System")` retries and deletes failed jobs, and `workflow_run_resource.New(policies.ManageQueues(), workflow_run_resource.Workflows(workflows.All...)).NavGroup("System")` retries and cancels workflow runs. Add these rather than writing a resource for either.
+- The ability is required, and decides who sees a section and acts in it. Job payloads and the runs' inputs and outputs stay hidden, unless `failed_job_resource.ShowPayload(ability)` or `workflow_run_resource.ShowData(ability)` shows them to the users a second ability allows. Errors and attributes always show: keep secrets out of them.
+- `failed_job_resource.Live()` returns a listener for `listeners.All`, which refreshes the open table when a job fails (in a worker, with `RelayDatabase()`). The runs refresh by themselves.
+- The runs need Laravel's workflow tables: a migration that returns `workflow.CreateTables(ctx)`. The failed jobs are all read at once, so schedule `queue:flush --hours=48`.
 
 ## Flags and cache
 
