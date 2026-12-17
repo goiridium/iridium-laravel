@@ -31,7 +31,8 @@ type saver[T any] struct {
 //     (model.CreateRelated); a row of the record is updated (model.Update,
 //     writing what changed); a stored row that is gone is deleted
 //     (model.Delete). A row with the ID of a row not under the record is
-//     driver.ErrNotFound. A nil has_one is left alone.
+//     driver.ErrNotFound. A nil has_one is left alone, and so is the nil
+//     list of a record read without the relationship.
 //   - belongs_to: the related row's edits are written while the record
 //     still points at it. A changed key (a select) wins over a related row
 //     still loaded on the record, and a row is never created.
@@ -85,6 +86,9 @@ func ownedRows[T, R any](r *relation, related *meta) *saver[T] {
 		current := fieldOf(item, r.index)
 		if current.Kind() == reflect.Pointer && current.IsNil() {
 			// A form has no way to remove a has_one.
+			return nil
+		}
+		if !holds(item, r) {
 			return nil
 		}
 		previous := rowsOf[R](fieldOf(stored, r.index))
@@ -185,6 +189,19 @@ func parentRow[T, R any](parent *meta, r *relation, related *meta) *saver[T] {
 		return model.Update(ctx, before, related.values(reflect.ValueOf(row).Elem()))
 	}
 	return &saver[T]{rel: r, update: update}
+}
+
+// holds reports whether item says which rows its relationship r has: the
+// field is set, or model.Model remembers that the record was read with none.
+// A record read without the relationship doesn't say. A struct that doesn't
+// embed model.Model can't tell, so its nil list is an empty one, as a form
+// leaves a list the user emptied.
+func holds[T any](item *T, r *relation) bool {
+	if !fieldOf(item, r.index).IsNil() {
+		return true
+	}
+	m, ok := any(item).(interface{ RelationLoaded(string) bool })
+	return !ok || m.RelationLoaded(r.name)
 }
 
 // fieldOf returns the field of model at index.

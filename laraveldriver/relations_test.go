@@ -264,6 +264,68 @@ func TestSavesHasMany(t *testing.T) {
 	}
 }
 
+// plainPost is a post whose struct doesn't embed model.Model.
+type plainPost struct {
+	ID       uint
+	Title    string
+	Slug     string
+	Comments []Comment `model:"has_many,foreign_key=post_id"`
+}
+
+func (plainPost) TableName() string { return "posts" }
+
+// A form whose FillModel reads the record itself names the relationships its
+// fields show, whether or not the record was read with them.
+func TestSavesKeepsRowsTheRecordWasReadWithout(t *testing.T) {
+	t.Parallel()
+	conn := blog(t)
+	_, _, seeded := seed(t, conn)
+	posts := laraveldriver.New[Post]().On(conn).Saves[Comment]("Comments")
+	ctx := driver.WithRelations(context.Background(), "Comments")
+
+	post, err := posts.FindByID(ctx, fmt.Sprint(seeded.ID))
+	must(t, err)
+	post.Title = "Renamed"
+	updated, err := posts.Update(ctx, post)
+	must(t, err)
+	if got := commentsOf(t, conn, seeded.ID); len(got) != 2 {
+		t.Fatalf("saving a post read without its 2 comments left %q", got)
+	}
+	if updated[0].Title != "Renamed" || len(updated[0].Comments) != 2 {
+		t.Errorf("Update returned %+v, want the new title and the 2 comments", updated[0])
+	}
+
+	// That post was read with its comments, so nil is a list the user emptied.
+	updated[0].Comments = nil
+	_, err = posts.Update(ctx, updated[0])
+	must(t, err)
+	if got := commentsOf(t, conn, seeded.ID); len(got) != 0 {
+		t.Errorf("an emptied list left %q", got)
+	}
+}
+
+// Without model.Model a record can't tell an emptied list from one it was
+// read without, so nil is an emptied one.
+func TestSavesEmptiesAListWithoutModelState(t *testing.T) {
+	t.Parallel()
+	conn := blog(t)
+	_, _, seeded := seed(t, conn)
+	posts := laraveldriver.New[plainPost]().On(conn).Saves[Comment]("Comments")
+	ctx := driver.WithRelations(context.Background(), "Comments")
+
+	post, err := posts.FindByID(ctx, fmt.Sprint(seeded.ID), "Comments")
+	must(t, err)
+	if len(post.Comments) != 2 {
+		t.Fatalf("read %d comments, want 2", len(post.Comments))
+	}
+	post.Comments = nil
+	_, err = posts.Update(ctx, post)
+	must(t, err)
+	if got := commentsOf(t, conn, seeded.ID); len(got) != 0 {
+		t.Errorf("an emptied list left %q", got)
+	}
+}
+
 func TestSavesHasOne(t *testing.T) {
 	t.Parallel()
 	conn := blog(t)
