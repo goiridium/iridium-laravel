@@ -238,6 +238,9 @@ func (r *Relay) Poll(ctx context.Context) error {
 		r.lastID = max(r.lastID, rw.ID)
 		var envelopes []sse.Envelope
 		if err := json.Unmarshal([]byte(rw.Envelopes), &envelopes); err != nil {
+			// Without strict mode, MySQL cuts a message too large for the
+			// column instead of refusing it.
+			r.resync()
 			return fmt.Errorf("iridium: relay row %d: %w", rw.ID, err)
 		}
 		for _, e := range envelopes {

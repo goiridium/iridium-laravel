@@ -239,6 +239,27 @@ func TestAMessageTooLargeForTheTableIsDropped(t *testing.T) {
 	}
 }
 
+// Without strict mode, MySQL cuts a message too large for the column instead
+// of refusing it. The servers can't read that row: they resync, and go on.
+func TestARowThatCantBeReadMakesTheServerResync(t *testing.T) {
+	ctx := database(t)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	must(t, db.Table(Table).Insert(ctx, db.Values{
+		"origin": worker.Origin(), "created_at": time.Now().UTC(),
+		"envelopes": `[{"content":"{\"type\":\"chart\",\"payload\":\"aaaa`,
+	}))
+	worker.Publish(notice("after"))
+	must(t, worker.Flush(ctx))
+	if err := server.Poll(ctx); err == nil {
+		t.Error("Poll reported nothing about the row")
+	}
+	must(t, server.Poll(ctx))
+	if got := server.contents(); !slices.Equal(got, []string{notice("after").Content}) || server.resyncs != 1 {
+		t.Errorf("delivered %q and resynced %d times, want the message after the row and 1 resync", got, server.resyncs)
+	}
+}
+
 // Postgres and SQLite hold a message of any size: a large one waits out a
 // failed write like the others, then goes.
 func TestALargeMessageGoesWhereTheTableHoldsIt(t *testing.T) {
