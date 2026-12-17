@@ -18,6 +18,8 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 - `laraveldriver.New[models.Post]()` reads and writes Laravel models, on the request's database and transaction; model events fire as they do for `model.Create`, `model.Update` and `model.Delete`.
 - Narrow what a user finds with `WithQueryContext(func(ctx context.Context, q *model.Builder[models.Post]) *model.Builder[models.Post] { ... })`, for example by `models.CurrentUser(ctx)`. A selection for a bulk action keeps only rows the user can find.
+- `Saves[models.Comment]("Comments")` on the driver saves a relationship a form edits: the rows of has_many, has_one and belongs_to, and for a many-to-many which records are linked, never the records themselves. A form's list is the whole list, so a row gone from it is deleted or unlinked; a form with its own `FillModel` must read the relationships it edits.
+- Many-to-many: `Saves[models.Tag]("Tags", visibleTags)`, where the optional scope has the shape of `WithQueryContext`'s: users then see and link only those tags, and links to the others stay. Iridium has no field that picks related records: use `FormRepeater("Tags").Deletable().Schema(FormSelect("ID").Label("Tag").Required().OptionsFn(...))` with `ctx.Save()`, offering only the tags the scope keeps. The plugin's README has the form with one multi-select. A change of links alone fires no model event: call `iridiumlaravel.Refresh`.
 - In an Iridium callback, `ctx.GetRequest().Context()` is the Laravel request's context: pass it to `model`, `db`, `queue` and `storage` calls.
 
 ## Signing in

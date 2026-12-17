@@ -421,7 +421,7 @@ func (d *Driver[T]) WithQueryContext(scope func(context.Context, *model.Builder[
 func (d *Driver[T]) WithFilter(name string, fn func(*model.Builder[T], driver.Filter) *model.Builder[T]) *Driver[T]
 func (d *Driver[T]) WithSearch(name string, fn func(*model.Builder[T], driver.Search) *model.Builder[T]) *Driver[T]
 func (d *Driver[T]) WithSort(name string, fn func(*model.Builder[T], driver.Sort) *model.Builder[T]) *Driver[T]
-func (d *Driver[T]) Saves[R any](relation string) *Driver[T] // owned relations it may write (F11)
+func (d *Driver[T]) Saves[R any](relation string, visible ...func(context.Context, *model.Builder[R]) *model.Builder[R]) *Driver[T] // owned relations it may write (F11)
 func (d *Driver[T]) WithAfterSave(fn func(*T)) *Driver[T]
 func (d *Driver[T]) WithFastDelete() *Driver[T] // Q17's opt-in
 ```
@@ -476,8 +476,13 @@ Apps reuse their Laravel scopes as they are: `laraveldriver.New[models.Post]().W
      back.
    - Panics from Laravel become errors at each method's entry; a `runtime.Error` still panics. A context with no
      app scope, on a driver without `On`, is an error.
-2. **Owned relations through `Saves[R]`** (Q14). M. Done (`laraveldriver/relations.go`), except many-to-many:
-   - many-to-many through `model.Sync` (Q19). Not built: `Saves` on one panics until Q19 is answered;
+2. **Owned relations through `Saves[R]`** (Q14). M. Done (`laraveldriver/relations.go`):
+   - many-to-many, done 2026-12-16 (Q19): the record is linked to the records its list holds, through `model.AttachTo`
+     and `model.DetachFrom`, so the join rows that stay keep their own columns. Not through `model.Sync`, which links
+     an ID of no record when the join table has no foreign keys. An optional scope (`visible`) limits what the driver
+     reads into the list, what can be linked, and what a save unlinks;
+   - a nil list empties a relationship only if the record was read with it, as `model.Model` remembers. Before, a form
+     whose own `FillModel` left out a has_many deleted its rows;
    - has_one and has_many rows through `model.Update[R]`, `model.Delete[R]` and `model.CreateRelated[T,R]`. A row
      with the key of a row not under the record is `ErrNotFound`;
    - belongs_to as well: the related row's edits are written while the record still points at it, and a changed key
@@ -1117,6 +1122,7 @@ These are flagged only. The owner decides whether to raise them with Laravel.
 | Q4 | One server and local or public disks first; the relay and S3 right after |
 | Q5 | Resolved: Iridium's user IDs are strings since #89, so the plugin's user ID is Laravel's `AuthIdentifier` as is, UUID and ULID keys included |
 | Q7 | The plugin ships its own sign-in page, so apps don't have to write a login. Templ files in plugins are fine |
+| Q19 | On 2026-12-16: a many-to-many field holds the related records, known by their IDs, as in `gormdriver`. Iridium has no field that picks them yet, so a form uses a repeater with a select of `ID`, or a select it fills and saves itself (README) |
 
 **These have a default.** Work goes ahead with it unless the owner says otherwise:
 
@@ -1134,7 +1140,6 @@ These are flagged only. The owner decides whether to raise them with Laravel.
 | Q16 | A Postgres upsert with an explicit ID doesn't advance the sequence. Advance it, or refuse? | Advance it, in the same transaction |
 | Q17 | Bulk delete with one `model.Delete` per row (hooks and events)? | Yes; a fast delete by query as an opt-in |
 | Q18 | Filters on relation fields through `WhereRelation`? | Not in v1 (gormdriver refuses them too) |
-| Q19 | What does a many-to-many field hold in an Iridium form? | Needs Iridium's answer before many-to-many `Saves` |
 | Q20 | GORM off by default in the next plugin release? This breaks the spike's demo | Yes, while pre-1.0 |
 | Q21 | A search-engine mode for tables? | Later |
 | Q22 | Command names: `iridium:make-resource` (Laravel's package-prefix rule) or `make:iridium-resource`? | `iridium:make-resource` |

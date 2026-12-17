@@ -70,8 +70,8 @@ func tagRows(visible func(context.Context, *model.Builder[Tag]) *model.Builder[T
 		Action(saveArticle)
 }
 
-// tagPicks edits an article's tags with one select, which fills itself from
-// them and puts those picked on the article.
+// tagPicks edits an article's tags with one select of its own, which it
+// fills from them, and links those picked once the article is saved.
 func tagPicks() *form.FormDefinitionResolvable[Article] {
 	return form.New[Article](laraveldriver.New[Article]().Saves[Tag]("Tags")).ID("picks").
 		Schema(
@@ -91,11 +91,12 @@ func tagPicks() *form.FormDefinitionResolvable[Article] {
 			return ctx.SetStateValue("TagIDs", formstate.Present(ids...))
 		}).
 		Action(func(ctx *ctxform.FormSubmit[Article]) error {
-			article, err := ctx.FormModel()
+			// Save resets the fields an article doesn't have.
+			picked, _ := ctx.State().Get("TagIDs")
+			article, err := ctx.Save()
 			if err != nil {
 				return err
 			}
-			picked, _ := ctx.State().Get("TagIDs")
 			article.Tags = nil
 			for _, id := range picked.Values() {
 				// A select with nothing picked submits "".
@@ -103,12 +104,7 @@ func tagPicks() *form.FormDefinitionResolvable[Article] {
 					article.Tags = append(article.Tags, Tag{ID: uint(n)})
 				}
 			}
-			reqCtx := ctx.GetRequest().Context()
-			if ctx.TargetID == "" {
-				_, err = ctx.Driver.Create(reqCtx, article)
-				return err
-			}
-			_, err = ctx.Driver.Update(driver.WithRelations(reqCtx, "Tags"), article)
+			_, err = ctx.Driver.Update(driver.WithRelations(ctx.GetRequest().Context(), "Tags"), article)
 			return err
 		})
 }

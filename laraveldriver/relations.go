@@ -34,8 +34,7 @@ type saver[T any] struct {
 //     (model.CreateRelated); a row of the record is updated (model.Update,
 //     writing what changed); a stored row that is gone is deleted
 //     (model.Delete). A row with the ID of a row not under the record is
-//     driver.ErrNotFound. A nil has_one is left alone, and so is the nil
-//     list of a record read without the relationship.
+//     driver.ErrNotFound. A nil has_one is left alone.
 //   - belongs_to: the related row's edits are written while the record
 //     still points at it. A changed key (a select) wins over a related row
 //     still loaded on the record, and a row is never created.
@@ -45,9 +44,12 @@ type saver[T any] struct {
 //     written, so they keep their own columns. The related records are
 //     never created or edited: one without an ID is an error, and linking
 //     one that doesn't exist, or that the relationship's own scope leaves
-//     out, is driver.ErrNotFound. The nil list of a record read without the
-//     relationship is left alone. Linking fires no model event. R is the
+//     out, is driver.ErrNotFound. Linking fires no model event. R is the
 //     related model, also when the list's type holds it with its join row.
+//
+// An empty list empties its relationship. The nil list of a record that was
+// read without the relationship leaves it alone, which a T that embeds
+// model.Model remembers; without the embed, a nil list is an empty one.
 //
 // Rows are saved without their own relationships, one level, as a form's
 // fields reach them, and each row's hooks and events run. Laravel has no
