@@ -10,4 +10,5 @@ var All = []db.Migration{
 	{Name: "0003_add_is_admin_to_users_table", Run: addIsAdminToUsersTable},
 	{Name: "0004_add_user_id_to_posts_table", Run: addUserIDToPostsTable},
 	{Name: "0005_add_image_to_posts_table", Run: addImageToPostsTable},
+	{Name: "0006_create_workflow_tables", Run: createWorkflowTables},
 }
