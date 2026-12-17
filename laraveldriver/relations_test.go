@@ -424,6 +424,7 @@ func TestSavesPanicsOnMistakes(t *testing.T) {
 		"no such relationship":     func() { laraveldriver.New[Post]().Saves[Comment]("Replies") },
 		"another model":            func() { laraveldriver.New[Post]().Saves[Summary]("Comments") },
 		"not a relationship field": func() { laraveldriver.New[Post]().Saves[Author]("Title") },
+		"a type with a join row":   func() { laraveldriver.New[Article]().Saves[PlacedTag]("Placed") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

@@ -16,8 +16,9 @@ import (
 // Create inserts each record with Laravel's model.Create, so the model's
 // Creating hook runs and its Created event fires, and fills it with the row
 // as stored (its ID, the database's defaults, the timestamps). The rows the
-// record holds in relationships registered with Saves are created under it.
-// The writes share one transaction.
+// record holds in relationships registered with Saves are created under it,
+// and the records of a many-to-many one are linked to it. The writes share
+// one transaction.
 func (d *Driver[T]) Create(ctx context.Context, v ...*T) (created []*T, err error) {
 	defer recovered(&err, "Create")
 	s := d.current()

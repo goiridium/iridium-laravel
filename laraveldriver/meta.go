@@ -58,10 +58,24 @@ type relation struct {
 	field string
 	kind  string
 	index []int
-	// related is the type of the model the relationship reads.
+	// related is the type of the model the relationship reads, or for a
+	// many-to-many, a type that may hold the model with its join row.
 	related reflect.Type
 	// options are the tag's options, such as foreign_key=author_id.
 	options map[string]string
+}
+
+// model returns the type of the model the relationship reads: related, or
+// the model that related embeds beside its join row, its one other field.
+func (r *relation) model() reflect.Type {
+	if t := r.related; t.Kind() == reflect.Struct && t.NumField() == 2 {
+		for i := range 2 {
+			if t.Field(i).Tag.Get("model") == "join" {
+				return t.Field(1 - i).Type
+			}
+		}
+	}
+	return r.related
 }
 
 var (

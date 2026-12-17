@@ -57,6 +57,18 @@ func openPostgres(t *testing.T) *db.DB {
 	return conn
 }
 
+// eachDatabase runs test on SQLite and on PostgreSQL, each with a database
+// of its own.
+func eachDatabase(t *testing.T, test func(t *testing.T, conn *db.DB)) {
+	t.Helper()
+	for name, open := range map[string]func(*testing.T) *db.DB{"SQLite": openSQLite, "Postgres": openPostgres} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, open(t))
+		})
+	}
+}
+
 // TestPostgres runs the conformance suites on PostgreSQL, whose search
 // (ILIKE, a cast for numbers), row locks and key sequences differ from
 // SQLite's.

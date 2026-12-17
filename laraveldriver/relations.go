@@ -36,11 +36,19 @@ type saver[T any] struct {
 //   - belongs_to: the related row's edits are written while the record
 //     still points at it. A changed key (a select) wins over a related row
 //     still loaded on the record, and a row is never created.
+//   - belongs_to_many, morph_to_many and morphed_by_many: the record is
+//     linked to the records its list holds, by their IDs, and to no others.
+//     Join rows are added and deleted to match; those that stay aren't
+//     written, so they keep their own columns. The related records are
+//     never created or edited: one without an ID is an error, and linking
+//     one that doesn't exist, or that the relationship's own scope leaves
+//     out, is driver.ErrNotFound. The nil list of a record read without the
+//     relationship is left alone. Linking fires no model event. R is the
+//     related model, also when the list's type holds it with its join row.
 //
 // Rows are saved without their own relationships, one level, as a form's
 // fields reach them, and each row's hooks and events run. Laravel has no
-// reflection-based writes, which is why the driver needs R. Many-to-many
-// relationships can't be registered yet.
+// reflection-based writes, which is why the driver needs R.
 //
 // Saves panics when T has no such relationship, or when it doesn't hold R,
 // since that's a mistake in the program.
@@ -49,12 +57,12 @@ func (d *Driver[T]) Saves[R any](relation string) *Driver[T] {
 	if !ok {
 		panic(fmt.Sprintf("laraveldriver: Saves: %s has no relationship %q", d.meta.typ.Name(), relation))
 	}
-	if r.related != reflect.TypeFor[R]() {
-		panic(fmt.Sprintf("laraveldriver: Saves: %s.%s holds %s, not %s", d.meta.typ.Name(), r.field, r.related, reflect.TypeFor[R]()))
+	if held := r.model(); held != reflect.TypeFor[R]() {
+		panic(fmt.Sprintf("laraveldriver: Saves: %s.%s holds %s, not %s", d.meta.typ.Name(), r.field, held, reflect.TypeFor[R]()))
 	}
-	related := metaOf(r.related)
+	related := metaOf(reflect.TypeFor[R]())
 	if related.key == nil {
-		panic(fmt.Sprintf("laraveldriver: Saves: %s has no ID column", r.related))
+		panic(fmt.Sprintf("laraveldriver: Saves: %s has no ID column", related.typ))
 	}
 	var sv *saver[T]
 	switch r.kind {
@@ -62,6 +70,8 @@ func (d *Driver[T]) Saves[R any](relation string) *Driver[T] {
 		sv = ownedRows[T, R](r, related)
 	case "belongs_to":
 		sv = parentRow[T, R](d.meta, r, related)
+	case "belongs_to_many", "morph_to_many", "morphed_by_many":
+		sv = links[T, R](r, related)
 	default:
 		panic(fmt.Sprintf("laraveldriver: Saves: %s.%s is a %s relationship, which the driver can't save yet", d.meta.typ.Name(), r.field, r.kind))
 	}
@@ -189,6 +199,106 @@ func parentRow[T, R any](parent *meta, r *relation, related *meta) *saver[T] {
 		return model.Update(ctx, before, related.values(reflect.ValueOf(row).Elem()))
 	}
 	return &saver[T]{rel: r, update: update}
+}
+
+// links saves a many-to-many relationship: which records the record is
+// linked to.
+func links[T, R any](r *relation, related *meta) *saver[T] {
+	// row is the type the list holds: R, or one that holds R and its join row.
+	row := metaOf(r.related)
+	keysOf := func(item *T) ([]any, error) {
+		list := fieldOf(item, r.index)
+		keys, seen := make([]any, 0, list.Len()), make(map[any]bool, list.Len())
+		for i := range list.Len() {
+			key, zero := row.keyOf(list.Index(i).Addr())
+			if zero {
+				return nil, fmt.Errorf("a %s without an ID can't be linked", related.typ.Name())
+			}
+			if !hashable(key) {
+				return nil, fmt.Errorf("the ID of %s can't be compared", related.typ)
+			}
+			if !seen[key] {
+				seen[key] = true
+				keys = append(keys, key)
+			}
+		}
+		return keys, nil
+	}
+	// allIn refuses keys when one of them is not among found.
+	allIn := func(found, keys []any) error {
+		if missing := without(keys, found); len(missing) > 0 {
+			return fmt.Errorf("%s with ID %v %w", related.typ.Name(), missing[0], driver.ErrNotFound)
+		}
+		return nil
+	}
+	// link adds the join rows between item and the records with keys, and
+	// reads item's list back.
+	link := func(ctx context.Context, item *T, keys []any) error {
+		if len(keys) == 0 {
+			return nil
+		}
+		// A join table without foreign keys takes the ID of no record.
+		records, err := model.Query[R]().WhereIn(related.key.Column, keys).Get(ctx)
+		if err != nil {
+			return err
+		}
+		found := make([]any, len(records))
+		for i := range records {
+			found[i], _ = related.keyOf(reflect.ValueOf(&records[i]))
+		}
+		if err := allIn(found, keys); err != nil {
+			return err
+		}
+		if err := model.AttachTo(ctx, item, r.name, keys...); err != nil {
+			return err
+		}
+		if err := model.Load(ctx, item, r.name); err != nil {
+			return err
+		}
+		// The relationship's own scope may leave a record out, by its join
+		// row's columns too.
+		linked, err := keysOf(item)
+		if err != nil {
+			return err
+		}
+		return allIn(linked, keys)
+	}
+	create := func(ctx context.Context, item *T) error {
+		wanted, err := keysOf(item)
+		if err != nil {
+			return err
+		}
+		return link(ctx, item, wanted)
+	}
+	update := func(ctx context.Context, stored, item *T) error {
+		if !holds(item, r) {
+			return nil
+		}
+		wanted, err := keysOf(item)
+		if err != nil {
+			return err
+		}
+		linked, err := keysOf(stored)
+		if err != nil {
+			return err
+		}
+		if removed := without(linked, wanted); len(removed) > 0 {
+			if _, err := model.DetachFrom(ctx, stored, r.name, removed...); err != nil {
+				return err
+			}
+		}
+		return link(ctx, stored, without(wanted, linked))
+	}
+	return &saver[T]{rel: r, create: create, update: update}
+}
+
+// without returns the keys that are not among others.
+func without(keys, others []any) []any {
+	among := make(map[any]bool, len(others))
+	for _, key := range others {
+		among[key] = true
+	}
+	return slices.DeleteFunc(slices.Clone(keys), func(key any) bool { return among[key] })
 }
 
 // holds reports whether item says which rows its relationship r has: the
