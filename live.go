@@ -178,6 +178,10 @@ func fromIridium(ctx context.Context) bool {
 // there, and Refresh(ctx) writes what the command sent Iridium's broker
 // itself.
 //
+// On MySQL and MariaDB the table holds no message over 64 KB, where a toast
+// takes about one. The relay drops and reports a larger message, and the
+// other servers have their browsers reload what they show.
+//
 // Each server holds a connection open per browser tab showing a panel, which
 // counts against Laravel's SERVER_MAX_CONNECTIONS and Iridium's MaxStreams.
 func (p *Plugin) RelayDatabase() *Plugin {

@@ -38,8 +38,10 @@ const (
 	// maxPending is how many messages a process keeps waiting for Flush.
 	// Past it the oldest are dropped, and the servers resync.
 	maxPending = 1000
-	// batch is how many messages go in one row.
-	batch = 100
+	// batch is how many messages go in one row, and rowLimit how many bytes
+	// of them: what a text column holds on MySQL and MariaDB.
+	batch    = 100
+	rowLimit = 65_535
 	// Horizon is how long a row is kept for the servers to read.
 	Horizon = time.Minute
 	// lookback is how many rows below the last one read a poll reads again,
@@ -54,9 +56,16 @@ const (
 // dropped messages before writing them.
 const resyncKey = "iridium-relay-resync"
 
+// resyncRow is a row of that envelope alone.
+var resyncRow, _ = pack([]sse.Envelope{{Key: resyncKey}})
+
 // ErrUnwritten is the error Flush returns when it can't write the messages:
 // they wait for the next Flush.
 var ErrUnwritten = errors.New("iridium: the relay couldn't write its messages")
+
+// ErrTooLarge is the error Flush returns when it dropped a message its table
+// can't hold.
+var ErrTooLarge = errors.New("iridium: the relay dropped a message too large for its table")
 
 // Relay is one process's end of the relay.
 type Relay struct {
@@ -114,8 +123,10 @@ func sameTarget(a, b sse.Envelope) bool {
 		(a.SessionID == nil) == (b.SessionID == nil) && (a.SessionID == nil || *a.SessionID == *b.SessionID)
 }
 
-// Flush writes the messages waiting since the last Flush, a batch to a row.
-// If the write fails, they wait for the next one.
+// Flush writes the messages waiting since the last Flush, as many to a row as
+// fit. If the write fails, they wait for the next one. A message too large for
+// the table would fail every write and hold up the others, so Flush drops it,
+// and the servers resync.
 func (r *Relay) Flush(ctx context.Context) error {
 	r.mu.Lock()
 	pending, dropped := r.pending, r.dropped
@@ -124,9 +135,15 @@ func (r *Relay) Flush(ctx context.Context) error {
 	if dropped {
 		pending = append([]sse.Envelope{{Key: resyncKey}}, pending...)
 	}
+	var tooLarge error
 	for len(pending) > 0 {
-		n := min(batch, len(pending))
-		if err := r.write(ctx, pending[:n]); err != nil {
+		envelopes, n := pack(pending)
+		err := r.write(ctx, envelopes)
+		if err != nil && len(envelopes) > rowLimit && r.write(ctx, resyncRow) == nil {
+			// The table takes a row in its place, so it's the message that
+			// can't be written, not the database that is away.
+			tooLarge = errors.Join(tooLarge, fmt.Errorf("%w: %q, %d bytes: %w", ErrTooLarge, eventName(pending[0]), len(envelopes), err))
+		} else if err != nil {
 			r.mu.Lock()
 			r.pending = append(pending, r.pending...)
 			if over := len(r.pending) - maxPending; over > 0 {
@@ -134,21 +151,44 @@ func (r *Relay) Flush(ctx context.Context) error {
 				r.dropped = true
 			}
 			r.mu.Unlock()
-			return fmt.Errorf("%w (%d): %w", ErrUnwritten, len(pending), err)
+			return errors.Join(tooLarge, fmt.Errorf("%w (%d): %w", ErrUnwritten, len(pending), err))
 		}
 		pending = pending[n:]
 	}
-	return nil
+	return tooLarge
 }
 
-func (r *Relay) write(ctx context.Context, envelopes []sse.Envelope) error {
-	encoded, err := json.Marshal(envelopes)
-	if err != nil {
-		return err
+// pack returns the JSON of the first of these messages, as many as go in one
+// row, and how many they are. One over rowLimit goes alone: Postgres and
+// SQLite hold it.
+func pack(envelopes []sse.Envelope) (string, int) {
+	row, n := []byte("["), 0
+	for ; n < min(batch, len(envelopes)); n++ {
+		encoded, _ := json.Marshal(envelopes[n]) // its strings always encode
+		if n > 0 {
+			if len(row)+len(",")+len(encoded)+len("]") > rowLimit {
+				break
+			}
+			row = append(row, ',')
+		}
+		row = append(row, encoded...)
 	}
+	return string(append(row, ']')), n
+}
+
+// eventName is the name of the event e carries, for a report.
+func eventName(e sse.Envelope) string {
+	var message struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal([]byte(e.Content), &message)
+	return message.Type
+}
+
+func (r *Relay) write(ctx context.Context, envelopes string) error {
 	return db.Table(Table).Insert(ctx, db.Values{
 		"origin":     r.origin,
-		"envelopes":  string(encoded),
+		"envelopes":  envelopes,
 		"created_at": r.now().UTC(),
 	})
 }
