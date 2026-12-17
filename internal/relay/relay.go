@@ -14,6 +14,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"go.laravel.com/db"
 	"go.laravel.com/schema"
@@ -138,8 +140,14 @@ func (r *Relay) Flush(ctx context.Context) error {
 	var tooLarge error
 	for len(pending) > 0 {
 		envelopes, n := pack(pending)
+		large := len(envelopes) > rowLimit
+		if large {
+			// It may still fit in UTF-8, which can be a third of the size.
+			plain, _ := json.Marshal(pending[:n])
+			envelopes = string(plain)
+		}
 		err := r.write(ctx, envelopes)
-		if err != nil && len(envelopes) > rowLimit && r.write(ctx, resyncRow) == nil {
+		if err != nil && large && r.write(ctx, resyncRow) == nil {
 			// The table takes a row in its place, so it's the message that
 			// can't be written, not the database that is away.
 			tooLarge = errors.Join(tooLarge, fmt.Errorf("%w: %q, %d bytes: %w", ErrTooLarge, eventName(pending[0]), len(envelopes), err))
@@ -160,11 +168,13 @@ func (r *Relay) Flush(ctx context.Context) error {
 
 // pack returns the JSON of the first of these messages, as many as go in one
 // row, and how many they are. One over rowLimit goes alone: Postgres and
-// SQLite hold it.
+// SQLite hold it. The JSON is in ASCII, since on MySQL a table that isn't in
+// utf8mb4 refuses an emoji, for one.
 func pack(envelopes []sse.Envelope) (string, int) {
 	row, n := []byte("["), 0
 	for ; n < min(batch, len(envelopes)); n++ {
 		encoded, _ := json.Marshal(envelopes[n]) // its strings always encode
+		encoded = ascii(encoded)
 		if n > 0 {
 			if len(row)+len(",")+len(encoded)+len("]") > rowLimit {
 				break
@@ -174,6 +184,22 @@ func pack(envelopes []sse.Envelope) (string, int) {
 		row = append(row, encoded...)
 	}
 	return string(append(row, ']')), n
+}
+
+// ascii escapes every character past ASCII in encoded. It's JSON, so they're
+// all in its strings.
+func ascii(encoded []byte) []byte {
+	out := make([]byte, 0, len(encoded))
+	for _, c := range string(encoded) {
+		if c < utf8.RuneSelf {
+			out = append(out, byte(c))
+			continue
+		}
+		for _, unit := range utf16.AppendRune(nil, c) { // two past U+FFFF
+			out = fmt.Appendf(out, `\u%04x`, unit)
+		}
+	}
+	return out
 }
 
 // eventName is the name of the event e carries, for a report.

@@ -61,6 +61,16 @@ func limitedDatabase(t *testing.T) context.Context {
 	return ctx
 }
 
+// holdOnlyASCII has the table refuse every character past ASCII. On MySQL, a
+// table refuses those its character set lacks.
+func holdOnlyASCII(t *testing.T, ctx context.Context) {
+	t.Helper()
+	_, err := db.Exec(ctx, `create trigger hold_only_ascii before insert on `+Table+`
+		when length(new.envelopes) <> length(cast(new.envelopes as blob))
+		begin select raise(abort, 'Conversion impossible for parameter'); end`)
+	must(t, err)
+}
+
 func notice(text string) sse.Envelope {
 	return sse.Envelope{Content: `{"type":"notify","payload":"` + text + `"}`, Key: "\x00" + text}
 }
@@ -178,9 +188,10 @@ func TestMessagesGoInBatches(t *testing.T) {
 // go in the next rows, and hold up nothing sent after them.
 func TestABurstOfToastsGoesInRowsTheTableHolds(t *testing.T) {
 	ctx := limitedDatabase(t)
+	holdOnlyASCII(t, ctx)
 	worker, server := newProcess(), newProcess()
 	must(t, server.Poll(ctx))
-	toast := notice(strings.Repeat("é", 300)) // over 1,200 bytes in a row
+	toast := notice(strings.Repeat("é", 300)) // over 3,600 bytes in a row
 	for range batch {
 		worker.Publish(toast)
 	}
@@ -214,6 +225,56 @@ func TestARowTakesAllTheBytesTheTableHolds(t *testing.T) {
 				t.Errorf("%d rows for two messages of %d bytes together, want %d", rows, c.bytes, c.rows)
 			}
 		})
+	}
+}
+
+// On MySQL, a table that isn't in utf8mb4 refuses an emoji, for one. A message
+// arrives as it was sent all the same, and holds up nothing sent after it.
+func TestAMessageGoesWhateverCharactersTheTableHolds(t *testing.T) {
+	ctx := database(t)
+	holdOnlyASCII(t, ctx)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	toast := notice("Café 東京 🎉 \u007f\u0080\uffff\U00010000\U0010ffff") // the last five are where escapes change
+	worker.Publish(toast)
+	worker.Publish(refresh("posts"))
+	must(t, worker.Flush(ctx))
+	must(t, server.Poll(ctx))
+	if !slices.Equal(server.delivered, []sse.Envelope{toast, refresh("posts")}) {
+		t.Errorf("delivered %+q, want the toast as it was sent, then the refresh", server.contents())
+	}
+}
+
+// ASCII can take three times the bytes of UTF-8. A message the table holds only
+// in UTF-8 goes that way.
+func TestAMessageTooLargeInASCIIGoesInUTF8(t *testing.T) {
+	ctx := limitedDatabase(t)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	large := notice(strings.Repeat("é", 16_000)) // 64,000 bytes in UTF-8, 192,000 in ASCII
+	worker.Publish(large)
+	must(t, worker.Flush(ctx))
+	must(t, server.Poll(ctx))
+	if len(server.delivered) != 1 || server.delivered[0] != large || server.resyncs != 0 {
+		t.Errorf("delivered %d messages and resynced %d times, want the large one and no resync", len(server.delivered), server.resyncs)
+	}
+}
+
+// A message the table holds neither way would fail every write.
+func TestAMessageTooLargeInASCIIIsDroppedWhereUTF8IsRefused(t *testing.T) {
+	ctx := limitedDatabase(t)
+	holdOnlyASCII(t, ctx)
+	worker, server := newProcess(), newProcess()
+	must(t, server.Poll(ctx))
+	worker.Publish(notice(strings.Repeat("é", 10_000)))
+	worker.Publish(notice("after"))
+	if err := worker.Flush(ctx); !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrUnwritten) {
+		t.Errorf("Flush = %.200v, want the large message reported, and nothing else", err)
+	}
+	must(t, worker.Flush(ctx))
+	must(t, server.Poll(ctx))
+	if got := server.contents(); !slices.Equal(got, []string{notice("after").Content}) || server.resyncs != 1 {
+		t.Errorf("delivered %d messages and resynced %d times, want the one after it and 1 resync", len(got), server.resyncs)
 	}
 }
 
