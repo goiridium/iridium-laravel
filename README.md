@@ -181,9 +181,78 @@ edits.
   per call, so hooks and events run. An update or delete outside the driver's scopes is `driver.ErrNotFound`, and so
   is an edit that would move a record out of them. `WithFastDelete()` deletes with one statement instead, without
   hooks or events.
-- Relationships are saved only when registered with `Saves`: has_many, has_one and belongs_to. An edit that names a
-  relationship that isn't registered leaves it alone, with one warning in the log. Many-to-many can't be saved yet.
+- Relationships are saved only when registered with `Saves`. An edit that names one that isn't registered leaves it
+  alone, with one warning in the log.
+- A form's list is the whole list: a has_many row that is gone from it is deleted, and a many-to-many record unlinked.
+  So a form that edits a relationship and has its own `FillModel` must read the relationship there. If no list was
+  read at all, the rows and links stay as they are, as long as the model embeds `model.Model`, which remembers what
+  was read.
 - On Postgres, an upsert that creates a record with its own ID moves the key's sequence past it.
+
+### Many-to-many
+
+`Saves` links a post to the tags its list holds, by their IDs. It never creates or changes the tags themselves:
+
+```go
+posts := laraveldriver.New[models.Post]().Saves[models.Tag]("Tags", visibleTags)
+
+// visibleTags keeps the tags the signed-in user may see.
+func visibleTags(ctx context.Context, q *model.Builder[models.Tag]) *model.Builder[models.Tag] {
+	return q.Scope(models.TagsFor(models.CurrentUser(ctx)))
+}
+```
+
+- Saving adds the join rows that are missing and deletes those that are gone. The others aren't written, so their
+  extra columns keep their values; a new row gets the table's defaults.
+- The scope is optional. With one, the panel's tables and forms hold only the tags it keeps, a user can't link any
+  other, and the links to the others stay when they save. Without one, users can link any tag that exists.
+- A refused link (a tag that doesn't exist, or that the scope leaves out) is `driver.ErrNotFound`, and the whole save is
+  rolled back.
+- A change of links alone fires no model event, so `Live` doesn't see it: `iridiumlaravel.Refresh(ctx, "posts")`
+  refreshes a table that shows the tags.
+
+Iridium has no field that picks related records yet. A repeater works with the `ctx.Save()` of any form. Each tag is a
+row, and to swap one a user removes its row and adds another:
+
+```go
+FormRepeater("Tags").Deletable().Schema(
+	FormSelect("ID").Label("Tag").Required().OptionsFn(tagOptions), // offers the tags visibleTags keeps
+)
+```
+
+A single select of several tags is a field of the form's own, which fills it and saves what it holds. The links are
+then a second save, so the post's other fields are already saved if it fails:
+
+```go
+Form(d).Schema(
+	FormSelect("TagIDs").Label("Tags").Multiple().Nullable().OptionsFn(tagOptions).
+		Relationship(field.Relationship{Name: "Tags"}), // reads the post with its tags, for FillState
+).FillState(func(ctx *ctxform.FormSubmit[models.Post]) error {
+	post, err := ctx.Record()
+	if err != nil || post == nil { // nil on a create form
+		return err
+	}
+	ids := make([]string, len(post.Tags))
+	for i, tag := range post.Tags {
+		ids[i] = strconv.FormatInt(tag.ID, 10)
+	}
+	return ctx.SetStateValue("TagIDs", formstate.Present(ids...))
+}).Action(func(ctx *ctxform.FormSubmit[models.Post]) error {
+	picked, _ := ctx.State().Get("TagIDs") // first: Save resets the fields a post doesn't have
+	post, err := ctx.Save()
+	if err != nil {
+		return err
+	}
+	post.Tags = nil
+	for _, id := range picked.Values() {
+		if n, err := strconv.ParseInt(id, 10, 64); err == nil { // "" when none is picked
+			post.Tags = append(post.Tags, models.Tag{ID: n})
+		}
+	}
+	_, err = ctx.Driver.Update(driver.WithRelations(ctx.GetRequest().Context(), "Tags"), post)
+	return err
+})
+```
 
 ## Validation
 
@@ -373,8 +442,6 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
 
 ## Known gaps
 
-- **Many-to-many relationships aren't saved** by `laraveldriver` yet: what an Iridium form holds for one is an open
-  question (plan, Q19).
 - **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).
 - **The relay is the database only.** A Redis relay can follow when an app needs lower latency; toasts and
   notifications sit in the relay table for a minute.
