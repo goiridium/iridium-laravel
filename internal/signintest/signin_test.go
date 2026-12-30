@@ -279,18 +279,19 @@ func TestWrongPasswordsGetAnErrorAndAreThrottled(t *testing.T) {
 	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.SignInLimit(rate.PerMinute(2))))
 	ada := createUser(t, client, "ada@example.com")
 
-	res := signIn(t, client, "/admin/login?to=%2Fadmin%2Fposts", ada.Email, "wrong", "remember", "1")
+	const guess = "not Ada's"
+	res := signIn(t, client, "/admin/login?to=%2Fadmin%2Fposts", ada.Email, guess, "remember", "1")
 	expectLocation(t, res, "/admin/login?to=%2Fadmin%2Fposts")
 	page := client.Get("/admin/login?to=%2Fadmin%2Fposts")
 	page.AssertSee("These credentials do not match our records.").AssertSee(`value="ada@example.com"`)
-	if strings.Contains(page.Body, "wrong") {
+	if strings.Contains(page.Body, "not Ada") {
 		t.Error("the sign-in page shows the password that was entered")
 	}
 	if !regexp.MustCompile(`name="remember" value="1" checked`).MatchString(page.Body) {
 		t.Error(`"Remember me" isn't ticked again after a failed attempt`)
 	}
 
-	signIn(t, client, "/admin/login", ada.Email, "wrong")
+	signIn(t, client, "/admin/login", ada.Email, guess)
 	signIn(t, client, "/admin/login", ada.Email, password)
 	if page := client.Get("/admin/login").Body; !regexp.MustCompile(`Too many login attempts\. Please try again in [1-9]\d* seconds\.`).MatchString(page) {
 		t.Errorf("the sign-in page doesn't say how long to wait:\n%s", page)

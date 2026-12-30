@@ -6,17 +6,23 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	iconfig "github.com/goiridium/iridium/config"
 	"github.com/goiridium/iridium/core/iridium"
 	"github.com/goiridium/iridium/core/page/example"
 	"github.com/goiridium/iridium/core/panel"
+	"github.com/goiridium/iridium/core/report"
 	"github.com/goiridium/iridium/network/middleware"
 )
 
-// errWidget is what /admin/_test/panic panics with.
-var errWidget = errors.New("the widget broke")
+// errWidget is what /admin/_test/panic panics with, and what the widget of
+// /admin/_test/widget does after its callback returned errSales.
+var (
+	errWidget = errors.New("the widget broke")
+	errSales  = errors.New("no sales to show")
+)
 
 // readTimeout is the test app's read timeout.
 const readTimeout = time.Second
@@ -38,6 +44,10 @@ func AdminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumA
 	mux.Handle("GET /admin/_test/panic", middleware.Recovery(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(errWidget)
 	})))
+	// As Iridium reports a widget of a page: the page answers all the same.
+	mux.HandleFunc("GET /admin/_test/widget", func(_ http.ResponseWriter, r *http.Request) {
+		report.Failed(r, `widget "/admin/sales"`, errors.Join(errSales, &report.Panic{Value: errWidget, Stack: debug.Stack()}))
+	})
 	mux.HandleFunc("GET /admin/_test/request", func(w http.ResponseWriter, r *http.Request) {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		fmt.Fprintf(w, "addr=%s\n", host)

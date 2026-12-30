@@ -213,14 +213,17 @@ func save(t *testing.T, app *resourcetest.App, n int) {
 	}
 }
 
+// reaches is the number of runs a page tells the table there are: those up to
+// its own last one, and one more when the table can go on.
+func reaches(runs int) string { return fmt.Sprintf(`data-total-records="%d"`, runs) }
+
 func TestTheTableLoadsMoreAsItScrolls(t *testing.T) {
 	app := serve(t)
 	save(t, app, 60)
 	browser := app.As(resourcetest.Operator)
-	const more = "data-infinite-trigger"
-	browser.Get(tableURL).AssertOK().AssertSee("run-0059").AssertSee("run-0010").AssertDontSee("run-0009").AssertSee(more).
+	browser.Get(tableURL).AssertOK().AssertSee("run-0059").AssertSee("run-0010").AssertDontSee("run-0009").AssertSeeHTML(reaches(51)).
 		AssertSee("workflows.Nightly").AssertDontSee("app/workflows.Nightly")
-	browser.Get(tableURL + "?page=2").AssertOK().AssertSee("run-0009").AssertSee("run-0000").AssertDontSee("run-0010").AssertDontSee(more)
+	browser.Get(tableURL + "?page=2").AssertOK().AssertSee("run-0009").AssertSee("run-0000").AssertDontSee("run-0010").AssertSeeHTML(reaches(60))
 }
 
 // Reading a page reads the runs above it too, so the table stops at 1,000.
@@ -228,9 +231,8 @@ func TestTheTableStopsAtAThousandRuns(t *testing.T) {
 	app := serve(t)
 	save(t, app, listed+1)
 	browser := app.As(resourcetest.Operator)
-	const more = "data-infinite-trigger"
-	browser.Get(tableURL + "?page=19").AssertOK().AssertSee("run-0051").AssertSee(more)
-	browser.Get(tableURL + "?page=20").AssertOK().AssertSee("run-0050").AssertSee("run-0001").AssertDontSee(more)
+	browser.Get(tableURL + "?page=19").AssertOK().AssertSee("run-0051").AssertSeeHTML(reaches(951))
+	browser.Get(tableURL + "?page=20").AssertOK().AssertSee("run-0050").AssertSee("run-0001").AssertSeeHTML(reaches(listed))
 	browser.Get(tableURL + "?page=21").AssertOK().AssertDontSee("run-0000")
 }
 

@@ -140,8 +140,8 @@ func listTable(s settings) *WorkflowRunTable {
 		PollInterval(10*time.Second).
 		EmptyMessage("No workflow runs found.").
 		RowActions(retryRow(s), cancelRow(s)).
-		// Rows without a button are as tall as the others, which the height of
-		// an infinitely scrolling table counts on.
+		// Rows without a button are as tall as the others, so the rows below
+		// stay put when a run ends and its button goes.
 		RowAttributes(templ.Attributes{"style": "height: 3.1rem"})
 	if len(s.workflows) > 0 {
 		t.Filters(SelectFilter(workflowFilter).Options(s.workflows).Placeholder("Any workflow").Pinned())

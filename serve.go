@@ -101,14 +101,28 @@ func newRouteNames(patterns []string) *routeNames {
 }
 
 // reportError is Iridium's ErrorReporter: it hands each error that failed
-// an Iridium request to Laravel's error reporting. A panic Iridium's Recovery
-// caught goes as a *web.PanicError, as Laravel's kernel reports its own.
+// an Iridium request to Laravel's error reporting. A panic goes as a
+// *web.PanicError, as Laravel's kernel reports its own, or with one, where
+// Iridium says more of it: the widget it was in, what failed before it.
 func reportError(r *http.Request, err error) {
 	if p, ok := errors.AsType[*report.Panic](err); ok {
-		err = &web.PanicError{Value: p.Value, Stack: p.Stack}
+		panicked := &web.PanicError{Value: p.Value, Stack: p.Stack}
+		if err == error(p) {
+			err = panicked
+		} else {
+			err = describedPanic{err, panicked}
+		}
 	}
 	laravel.Report(r.Context(), err)
 }
+
+// describedPanic is a panic with the error that says where it happened.
+type describedPanic struct {
+	error
+	panicked *web.PanicError
+}
+
+func (d describedPanic) Unwrap() []error { return []error{d.panicked, d.error} }
 
 // closeStreamsOnShutdown has the server serving r end Iridium's event
 // streams when it shuts down, as Iridium's own server does. A browser keeps

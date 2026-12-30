@@ -319,16 +319,16 @@ func (d *Driver[T]) Query(ctx context.Context, request driver.Query) (page *driv
 	return &driver.Page[T]{Models: models, Total: int64(total)}, nil
 }
 
-// filter applies the table's filters: a custom one by its name, otherwise
-// the default, which matches a field equal to one of the values in the
-// field's type (see driver.Filter). The default refuses a field it can't
+// filter applies the table's filters: a custom one by its name, unless the
+// filter is Exact, otherwise the default, which matches a field equal to one
+// of the values in the field's type (see driver.Filter). The default refuses a field it can't
 // compare, with an error.
 func (d *Driver[T]) filter(q *model.Builder[T], s *settings[T], filters []driver.Filter) (*model.Builder[T], error) {
 	for _, filter := range filters {
 		if len(filter.Values) == 0 {
 			continue
 		}
-		if custom := s.filters[filter.Name]; custom != nil {
+		if custom := s.filters[filter.Name]; custom != nil && !filter.Exact {
 			q = q.Scope(func(b *model.Builder[T]) *model.Builder[T] { return custom(b, filter) })
 			continue
 		}

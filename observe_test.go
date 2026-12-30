@@ -3,6 +3,7 @@ package iridiumlaravel
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -10,6 +11,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/web"
 
 	"github.com/goiridium/iridium-laravel/iridiumtest"
 )
@@ -30,6 +32,16 @@ func TestIridiumsPanicsReachLaravelsErrorReporting(t *testing.T) {
 	client, _ := observedClient(t)
 	client.Get("/admin/_test/panic").AssertStatus(http.StatusInternalServerError)
 	client.AssertReported(errWidget)
+}
+
+// A widget that panics takes down only its place on the page. Laravel is told
+// of the panic with its stack, of the widget it was in, and of the error the
+// widget's callback returned before it.
+func TestAWidgetsPanicIsReportedWithWhatFailedFirst(t *testing.T) {
+	client, _ := observedClient(t)
+	client.Get("/admin/_test/widget").AssertOK().AssertReported(errSales).AssertReported(errWidget).
+		AssertReportedWhere(func(p *web.PanicError) bool { return p.Value == errWidget && len(p.Stack) > 0 }).
+		AssertReportedWhere(func(err error) bool { return strings.Contains(err.Error(), `widget "/admin/sales" failed`) })
 }
 
 // Laravel's span for a request names only the mount; the plugin adds a

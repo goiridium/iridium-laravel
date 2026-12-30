@@ -21,7 +21,7 @@ test('logging out of the panel ends the Laravel session', async ({ page }) => {
   await page.goto('/admin/post');
 
   await page.locator('button.ir-menu-button').filter({ visible: true }).click();
-  await page.getByRole('button', { name: 'Log out' }).click();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
   await expect(page).toHaveURL(/\/admin\/login/);
 
   await page.goto('/admin/post');

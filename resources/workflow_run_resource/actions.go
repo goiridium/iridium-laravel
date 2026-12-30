@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/a-h/templ"
 	"go.laravel.com/workflow"
 
 	"github.com/goiridium/iridium-icons/icon/icons"
@@ -24,12 +23,8 @@ const (
 	cancelSubmit      = "Cancel the run"
 )
 
-// besideHandle keeps a row's button clear of the handle that resizes an
-// infinitely scrolling table, in its corner.
-var besideHandle = templ.Attributes{"style": "margin-right: 1.75rem"}
-
 func retryRow(s settings) *tableactions.RowAction[WorkflowRun] {
-	return RowAction("Retry").Icon(icons.RotateCcw).Outline().Small().Attributes(besideHandle).
+	return RowAction("Retry").Icon(icons.RotateCcw).Outline().Small().
 		Authorize(func(ctx *ctxtable.TableRowAction[WorkflowRun]) (iauth.Response, error) {
 			return s.may(ctx, ctx.Model.unretryable())
 		}).
@@ -40,7 +35,7 @@ func retryRow(s settings) *tableactions.RowAction[WorkflowRun] {
 }
 
 func cancelRow(s settings) *tableactions.RowAction[WorkflowRun] {
-	return RowAction("Cancel").Icon(icons.Ban).Outline().Small().Attributes(besideHandle).
+	return RowAction("Cancel").Icon(icons.Ban).Outline().Small().
 		Authorize(func(ctx *ctxtable.TableRowAction[WorkflowRun]) (iauth.Response, error) {
 			return s.may(ctx, ctx.Model.uncancellable())
 		}).

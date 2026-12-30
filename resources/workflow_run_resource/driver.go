@@ -18,8 +18,9 @@ const listed = 1000
 //
 // Laravel lists the newest runs of a status and a workflow, up to a limit. It
 // has no way to start further down, to count them, to search them or to order
-// them otherwise, so a page loads the runs above it too, and one more: a
-// page's Total only tells an infinitely scrolling table whether to go on.
+// them otherwise, so a page loads the runs above it too, and one more. Its
+// Total is what it has read, so an infinitely scrolling table knows whether to
+// go on, and its scrollbar grows on the way down.
 func Driver() driver.IDriver[WorkflowRun] { return workflowRuns{} }
 
 type workflowRuns struct{}

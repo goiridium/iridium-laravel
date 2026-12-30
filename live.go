@@ -183,7 +183,7 @@ func fromIridium(ctx context.Context) bool {
 // other servers have their browsers reload what they show.
 //
 // Each server holds a connection open per browser tab showing a panel, which
-// counts against Laravel's SERVER_MAX_CONNECTIONS and Iridium's MaxStreams.
+// counts against Laravel's SERVER_MAX_CONNECTIONS and Iridium's Streams.Max.
 func (p *Plugin) RelayDatabase() *Plugin {
 	p.relay = true
 	return p

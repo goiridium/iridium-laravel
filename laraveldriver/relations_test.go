@@ -544,6 +544,16 @@ func TestCustomQueries(t *testing.T) {
 	if got := titles(driver.Query{Filters: []driver.Filter{{Name: "author", Values: []string{"Ada"}}}}); !slices.Equal(got, []string{"First post", "Quiet"}) {
 		t.Errorf("custom filter: %q", got)
 	}
+	// An exact filter, as a field's Unique asks with, compares the field itself:
+	// a custom filter may match only part of the text.
+	loose := laraveldriver.New[Post]().On(conn).WithFilter("Title", func(q *B, f driver.Filter) *B { return q.WhereLike("title", "%"+f.Get()+"%", false) })
+	for exact, want := range map[bool]int{false: 1, true: 0} {
+		page, err := loose.Query(context.Background(), driver.Query{Filters: []driver.Filter{{Name: "Title", Values: []string{"First"}, Exact: exact}}, Limit: 10})
+		must(t, err)
+		if len(page.Models) != want {
+			t.Errorf("a filter with Exact %t found %d posts titled First, want %d", exact, len(page.Models), want)
+		}
+	}
 	// A custom search of one field ORs with the default search of another.
 	if got := titles(driver.Query{Search: driver.Search{Value: "first", Fields: []string{"Title", "Author.Name"}}}); !slices.Equal(got, []string{"First post"}) {
 		t.Errorf("search on the title: %q", got)

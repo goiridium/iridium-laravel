@@ -5,7 +5,7 @@ builds the plugin, person or agent. The phases are in order, and each one says w
 four research reports behind it are in [`research/`](research/); where a report and this plan differ, the plan is
 right (§13 lists where).
 
-Since then the plugin has moved to `go.laravel.com` v0.4.0 and Iridium v0.4.0-alpha.2. Paths and line numbers below
+Since then the plugin has moved to `go.laravel.com` v0.4.0 and Iridium v0.4.1-alpha.1. Paths and line numbers below
 are still those of the versions above; a passage that v0.4.0 changed says so.
 
 **Markings**
@@ -608,7 +608,7 @@ session cookie today. The CSRF token and anonymous IDs rotate when the resolved 
 **For the docs:**
 - Laravel's 400-day remember-me cookie restores admin sessions too (Q6).
 - `SESSION_LIFETIME` (120 minutes idle) replaces Iridium's 8-hour `SessionMaxAge` [R/D].
-- Open SSE streams outlive a Laravel logout until they reconnect (Q9).
+- Open SSE streams outlive a Laravel logout until the browser's next request to a panel, which ends them (Q9).
 - Rotating `APP_KEY` signs everyone out of own-session mode, because Iridium has no equivalent of `APP_PREVIOUS_KEYS`
   [S].
 
@@ -749,7 +749,7 @@ a job or another server. Effort: M.
 4. **Fallback before C10.** The plugin's own helpers (`Live`, `Track`, `Refresh`, the notification channel) publish
    *intents*, such as "refresh FEID x" or "toast user y", over the same transports, and serving processes apply them.
    Direct `sse.GlobalBroker` calls made in workers are still lost [S].
-5. **Docs:** SSE streams count against Laravel's `SERVER_MAX_CONNECTIONS`, next to Iridium's own `MaxStreams`.
+5. **Docs:** SSE streams count against Laravel's `SERVER_MAX_CONNECTIONS`, next to Iridium's own `Streams.Max`.
 
 **Done when:**
 - A job's `model.Update` refreshes a table open on the server.
@@ -1134,7 +1134,7 @@ These are flagged only. The owner decides whether to raise them with Laravel.
 |---|---|---|
 | Q6 | Laravel's 400-day remember-me also restores admin sessions. Accept it, or force a fresh sign-in after N hours? | Accept, and document it |
 | Q8 | Keep own-session mode? | Yes, as an option. Once Phase 2 lands, shared sign-in on the plugin's page becomes the default |
-| Q9 | Must a Laravel logout close open streams at once (C14)? | No; they end on reconnect |
+| Q9 | Must a Laravel logout close open streams at once (C14)? | No; the browser's next request to a panel ends them |
 | Q10 | Rely on the raw `Cookie` header, with the `Except` list as a safeguard? | Yes, with the self-check |
 | Q11 | Laravel's English messages next to Iridium's localised ones? | Accept, and match the labels |
 | Q12 | Database rules on submit only? | Yes |
@@ -1166,7 +1166,7 @@ These are flagged only. The owner decides whether to raise them with Laravel.
 | One Iridium app per process (F7) | Document it; tests that touch Iridium don't run in parallel |
 | Open redirects through `?to=` and `?return=` | Accept only local paths under a mount, with tests |
 | Query cost: `Can` on every row, database rules on every pass, `Updated[T]` listeners locking each save, S3 listings | Document it; database rules on submit only; `Live[T]` opt-in; `FileStater` (C7) |
-| SSE streams count against `SERVER_MAX_CONNECTIONS` | Document it, alongside Iridium's `MaxStreams` |
+| SSE streams count against `SERVER_MAX_CONNECTIONS` | Document it, alongside Iridium's `Streams.Max` |
 | Two SQLite pools while GORM is on | Phase 0, item 8; then GORM opt-in in Phase 1 |
 
 ## 11. Test plan

@@ -4,7 +4,7 @@ Serves [Iridium](https://goiridium.dev) admin panels inside a [Laravel for Go](h
 app, as a Laravel package. Iridium core does not import Laravel; this module imports both.
 
 Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.4.0` and
-Iridium `v0.4.0-alpha.2`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
+Iridium `v0.4.1-alpha.1`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
 
 ## Install
 
@@ -238,7 +238,7 @@ Form(d).Schema(
 	}
 	return ctx.SetStateValue("TagIDs", formstate.Present(ids...))
 }).Action(func(ctx *ctxform.FormSubmit[models.Post]) error {
-	picked, _ := ctx.State().Get("TagIDs") // first: Save resets the fields a post doesn't have
+	picked, _ := ctx.State().Get("TagIDs")
 	post, err := ctx.Save()
 	if err != nil {
 		return err
@@ -376,7 +376,7 @@ errors, for the callback to return, and so does `Feature`: a flag it can't read 
 Iridium logs through `slog`, so Laravel's log settings apply: `LOG_LEVEL=info,iridium/core/logger=debug` shows
 Iridium's debug lines. What Iridium logs while the app is built, such as its development notice, is held and logged
 once a server or worker starts, so commands like `./app list` stay quiet. What Iridium reports (its `ErrorReporter`: a callback's error, or a
-panic `Recovery` catches, as a `*web.PanicError`) goes to Laravel's error reporting, and with tracing on each Iridium request gets a span named by
+panic it catches, as a `*web.PanicError`) goes to Laravel's error reporting, and with tracing on each Iridium request gets a span named by
 Iridium's own route, under Laravel's span for the mount.
 
 ## Tests
@@ -395,7 +395,8 @@ func TestAdminsSeeThePosts(t *testing.T) {
 
 - Iridium's forms and actions post as htmx does: load the page, then post with `HX-Request: true` and the page's
   `X-CSRF-Token` response header.
-- Toasts and refreshes go over the user's event stream, not the response: `plugin.App().Broker().Relay(fn)` sees them.
+- Toasts and refreshes go over the user's event stream: `plugin.App().Broker().Relay(fn)` sees them. The response to
+  an htmx request ends with the toasts it sent, too, encoded in a comment.
 - `iridiumtest.NewFakeS3(t, bucket)` is an in-memory bucket; its `Env()` points the `s3` disk at it.
 - Iridium is built once per process, from the first client's settings, and every client mounts that app: tests that
   need other plugin settings go in a package of their own. A GORM pool (`WithGORM`) can't see a test's transaction:
@@ -420,7 +421,7 @@ docker compose -f testbench/compose.yaml run --rm bench
 
 ## Iridium core changes
 
-The plugin needs Iridium `v0.4.0-alpha.2` or newer: its guards, per-app state, `auth.Response`, context-taking stores and
+The plugin needs Iridium `v0.4.1-alpha.1` or newer: its guards, per-app state, `auth.Response`, context-taking stores and
 drivers ([goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89)), callbacks that return errors
 ([goiridium/iridium#90](https://github.com/goiridium/iridium/pull/90)), and `ctxrules.PathOf`, which finds a field
 by its Go path. [`core-issues/`](core-issues/) has the hooks the plugin asked for.
@@ -442,7 +443,8 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
 
 ## Known gaps
 
-- **Open event streams outlive a Laravel logout** until they reconnect (plan, Q9).
+- **Open event streams outlive a Laravel logout** until the browser next asks a panel for something: a second later
+  its streams end, and reconnect as whoever is signed in then (plan, Q9).
 - **The relay is the database only.** A Redis relay can follow when an app needs lower latency; toasts and
   notifications sit in the relay table for a minute.
 - **On MySQL and MariaDB the relay can't carry a message over 64 KB,** as its table stores it; a toast takes about 1 KB
@@ -496,8 +498,8 @@ npx playwright test
   through Laravel's own driver so it has Laravel's settings; MySQL needs the `GORMDialector` option.
 - **Timestamps.** GORM wrote local time (`... -0500 EST`); Laravel writes UTC. The plugin sets GORM's `NowFunc` to
   UTC, and Laravel's SQLite driver sets `_time_format=sqlite`. Rows written before the fix keep the old format.
-- **`/favicon.ico`.** Iridium always registers it and 404s without one, hiding Laravel's `public/favicon.ico`. It is
-  no longer mounted unless `.Favicon()` is called.
+- **`/favicon.ico`.** Iridium up to `v0.4.0-alpha.2` always registered it and answered 404 without one, hiding
+  Laravel's `public/favicon.ico`. It isn't mounted unless `.Favicon()` is called.
 - **Trailing slashes.** Laravel trims them before the handler sees the path, so ServeMux redirected
   `/static/assets/` to itself. Static prefixes are now mounted only as `{path...}`.
 - **Iridium boots for every CLI command** (`list`, `migrate`...), since `Register` runs for them too. The build

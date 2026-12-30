@@ -70,13 +70,13 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 - `Authorize(iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports))` gates while a Laravel feature flag is on (a 404 while it's off; a flag it can't read fails the request); `Active(ctx, flag)` inline, which returns an error for a flag Laravel doesn't know. Under `Users`, define the panels' flags `ForGuests`.
 - `iridiumlaravel.Cached(ctx, key, ttl, fn)` caches a widget's data in Laravel's cache; return its error from the callback.
-- Iridium's callbacks (`TitleFn`, `LabelFn`, `StateFn`...) return `(value, error)`: an error fails the request and goes to Laravel's error reporting.
+- Iridium's callbacks (`TitleFn`, `LabelFn`, `StateFn`...) return `(value, error)`: an error fails the request and goes to Laravel's error reporting. A widget's fails only that widget: the page answers 200 with an error in its place.
 
 ## Testing
 
 - Write feature tests with the app's `tests.New(t)`: `client.NewBrowser().ActingAs(&user)` signs that user in to the panels too.
 - Iridium's forms and actions post as htmx does: load the page, then post to the action with `HX-Request: true` and the page's `X-CSRF-Token` response header.
-- Toasts and refreshes go over the user's event stream, not the response: watch `plugin.App().Broker().Relay(func(e sse.Envelope) {...})` to assert on them (`e.UserID` is the user's `GetID()`, a string).
+- Toasts and refreshes go over the user's event stream: watch `plugin.App().Broker().Relay(func(e sse.Envelope) {...})` to assert on them (`e.UserID` is the user's `GetID()`, a string). The response to an htmx request ends with the toasts it sent, too, but encoded in a comment.
 - `iridiumtest.NewFakeS3(t, bucket).Env()` gives an `s3` disk on an in-memory bucket.
 - A process serves one Iridium app, built from the first app's plugin options.
 
