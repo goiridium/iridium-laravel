@@ -15,9 +15,9 @@ import (
 // Active reports whether the Laravel feature flag is on for the request ctx
 // serves, for Iridium's callbacks, which return its error: a callback's
 // error fails the request (or halts a form). A flag Laravel doesn't know is
-// an error too. Laravel counts a request it has signed no one in to as a
-// guest's, for which a flag is off unless defined ForGuests: under Users,
-// where Iridium signs users in, define the panels' flags ForGuests.
+// an error too. The flag is one for the whole application (feature.Global),
+// the same for every user. For one decided per user, write an ability that
+// checks feature.For(user), and gate with Page or the other helpers.
 //
 //	HiddenFn(func(ctx *ctxform.Field[models.Post]) (bool, error) {
 //		on, err := iridiumlaravel.Active(ctx, features.Exports)

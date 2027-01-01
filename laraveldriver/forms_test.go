@@ -91,7 +91,6 @@ func tagPicks() *form.FormDefinitionResolvable[Article] {
 			return ctx.SetStateValue("TagIDs", formstate.Present(ids...))
 		}).
 		Action(func(ctx *ctxform.FormSubmit[Article]) error {
-			// Save resets the fields an article doesn't have.
 			picked, _ := ctx.State().Get("TagIDs")
 			article, err := ctx.Save()
 			if err != nil {

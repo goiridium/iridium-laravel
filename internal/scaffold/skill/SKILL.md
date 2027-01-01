@@ -69,7 +69,7 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 ## Flags and cache
 
-- `Authorize(iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports))` gates while a Laravel feature flag is on (a 404 while it's off; a flag it can't read fails the request); `Active(ctx, flag)` inline, which returns an error for a flag Laravel doesn't know. Under `Users`, define the panels' flags `ForGuests`.
+- `Authorize(iridiumlaravel.Feature[*ctxpanel.PanelPage](features.Reports))` gates while a Laravel feature flag is on (a 404 while it's off; a flag it can't read fails the request); `Active(ctx, flag)` inline, which returns an error for a flag Laravel doesn't know. Both take only application-wide flags (`feature.Global`). For a flag decided per user, write an ability that checks `feature.For(user).Active(ctx, flag)` and returns `auth.DenyAsNotFound()` while it's off, and gate with `iridiumlaravel.Page(ability)` or the other helpers.
 - `iridiumlaravel.Cached(ctx, key, ttl, fn)` caches a widget's data in Laravel's cache; return its error from the callback.
 - Iridium's callbacks (`TitleFn`, `LabelFn`, `StateFn`...) return `(value, error)`: an error fails the request and goes to Laravel's error reporting. A widget's fails only that widget: the page answers 200 with an error in its place.
 

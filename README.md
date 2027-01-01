@@ -51,8 +51,8 @@ func NewAdminApp(mux *http.ServeMux, cfg *config.IridiumConfig) (*iridium.Iridiu
 ## What the plugin does
 
 Laravel registers its packages in every process: the server, workers, each command, and once more inside
-`laravel.Migrations`. Iridium allows one app per process, so the first `Register` builds it and every `Register`
-mounts it.
+`laravel.Migrations`. The plugin serves one Iridium app per process: the first `Register` builds it and every
+`Register` mounts it.
 
 Building:
 
@@ -470,9 +470,10 @@ Run it:
 
 ```sh
 cd demo
-cp .env.example .env && ./app key:generate   # after the first build
+cp .env.example .env
 # in .env: DATABASE_URL=sqlite:storage/database.sqlite, SERVER_PORT=8410
-go build . && ./app migrate && ./app db:seed && ./app serve
+go build . && ./app key:generate
+./app migrate && ./app db:seed && ./app serve
 ./app queue:work   # in another terminal: runs the bulk actions' jobs, and the seeded ones, where the drafts' fail
 # http://localhost:8410/admin, seeded users test@example.com (admin) and author@example.com, password "password"
 ```
