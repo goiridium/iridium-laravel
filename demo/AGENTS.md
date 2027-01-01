@@ -48,3 +48,7 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 - `inertia-frontend` — Building Inertia v3 + React + TypeScript pages, forms, shared props, and Vite Plus assets.
 - `upgrading-laravel-go` — Upgrading `go.laravel.com` to the latest release and applying applicable changes from the bundled `docs/upgrade.md`.
 - `iridium-admin-panels` — Iridium admin panels served by the iridiumlaravel plugin: resources on laraveldriver, sign-in, policies, live updates, validation, files, notifications, and testing them.
+
+## Iridium Admin Panels
+
+`iridium/` holds the app's admin panels, which the iridiumlaravel plugin serves at `/admin`. Read `iridium-laravel-agents.md` before you build or change them: the order to work in, from a model to a tested resource, and what in Iridium's own guide works differently in a Laravel app.

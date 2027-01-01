@@ -127,9 +127,15 @@ func TestInstallAddsThePanelsToAnApp(t *testing.T) {
 		t.Errorf("bootstrap/app.go imports app/models other than once:\n%s", wired)
 	}
 
-	guide := read(t, p, "AGENTS.md")
-	if !strings.Contains(guide, "- `b` — second.\n"+skillBullet+"\n\n## Testing") {
-		t.Errorf("AGENTS.md doesn't list the skill last under Skills:\n%s", guide)
+	instructions := read(t, p, "AGENTS.md")
+	if !strings.Contains(instructions, "- `b` — second.\n"+skillBullet+"\n\n## Testing") {
+		t.Errorf("AGENTS.md doesn't list the skill last under Skills:\n%s", instructions)
+	}
+	if !strings.HasSuffix(instructions, "Run the tests.\n\n"+guideNote) {
+		t.Errorf("AGENTS.md doesn't end by naming the guide:\n%s", instructions)
+	}
+	if got := read(t, p, guideFile); got != string(guide) {
+		t.Errorf("%s isn't the plugin's guide:\n%.200s", guideFile, got)
 	}
 	if got := read(t, p, skillDir+"/SKILL.md"); got != string(skill) || !strings.HasPrefix(got, "---\nname: "+skillName+"\n") {
 		t.Errorf("SKILL.md isn't the plugin's skill:\n%.200s", got)
@@ -139,6 +145,9 @@ func TestInstallAddsThePanelsToAnApp(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "iridium:make-resource") {
 		t.Errorf("Install doesn't say what's next:\n%s", out)
+	}
+	if !strings.Contains(out.String(), "iridiumlaravel.Only(ability)") {
+		t.Errorf("Install doesn't say that every user can open the panel:\n%s", out)
 	}
 
 	// Again: it keeps what is there.
@@ -150,7 +159,7 @@ func TestInstallAddsThePanelsToAnApp(t *testing.T) {
 	if err := p.Install(); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, p, "bootstrap/app.go") != wired || read(t, p, "AGENTS.md") != guide {
+	if read(t, p, "bootstrap/app.go") != wired || read(t, p, "AGENTS.md") != instructions {
 		t.Error("a second install changed bootstrap/app.go or AGENTS.md")
 	}
 	if read(t, p, "iridium/panels/admin_panel.go") != "package panels // mine\n" {
@@ -344,8 +353,9 @@ func TestNames(t *testing.T) {
 	}
 }
 
-// After an upgrade, UpdateSkill writes the skill again and nothing else.
-func TestUpdateSkillTouchesOnlyTheSkill(t *testing.T) {
+// After an upgrade, UpdateSkill writes the skill and the guide again and
+// nothing else.
+func TestUpdateSkillTouchesOnlyTheSkillAndTheGuide(t *testing.T) {
 	p, _ := newApp(t, map[string]string{
 		"models/user.go":   laravelUser,
 		"bootstrap/app.go": bootstrapApp,
@@ -357,23 +367,55 @@ func TestUpdateSkillTouchesOnlyTheSkill(t *testing.T) {
 	for rel, content := range map[string]string{
 		"iridium/panels/admin_panel.go": "package panels // mine\n",
 		skillDir + "/SKILL.md":          "an old skill\n",
+		guideFile:                       "an old guide\n",
 	} {
 		if err := os.WriteFile(filepath.Join(p.Dir, rel), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	wired, guide := read(t, p, "bootstrap/app.go"), read(t, p, "AGENTS.md")
+	wired, instructions := read(t, p, "bootstrap/app.go"), read(t, p, "AGENTS.md")
 
 	if err := p.UpdateSkill(); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, p, skillDir+"/SKILL.md") != string(skill) {
-		t.Error("UpdateSkill kept the old skill")
+	if read(t, p, skillDir+"/SKILL.md") != string(skill) || read(t, p, guideFile) != string(guide) {
+		t.Error("UpdateSkill kept the old skill or guide")
 	}
-	if read(t, p, "iridium/panels/admin_panel.go") != "package panels // mine\n" || read(t, p, "bootstrap/app.go") != wired || read(t, p, "AGENTS.md") != guide {
-		t.Error("UpdateSkill changed more than the skill")
+	if read(t, p, "iridium/panels/admin_panel.go") != "package panels // mine\n" || read(t, p, "bootstrap/app.go") != wired || read(t, p, "AGENTS.md") != instructions {
+		t.Error("UpdateSkill changed more than the skill and the guide")
 	}
 	if p.Force {
 		t.Error("UpdateSkill left Force on")
+	}
+}
+
+// An app whose AGENTS.md lists the skill, from a plugin without the guide,
+// gets the guide named there too, and the skill isn't listed twice.
+func TestUpdateSkillNamesTheGuideInAnOlderApp(t *testing.T) {
+	older := string(listSkill([]byte(agentsGuide)))
+	p, _ := newApp(t, map[string]string{"AGENTS.md": older + "\n\n"})
+	if err := p.UpdateSkill(); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, p, "AGENTS.md"); got != strings.TrimRight(older, "\n")+"\n\n"+guideNote {
+		t.Errorf("AGENTS.md:\n%s", got)
+	}
+}
+
+// The guide and the skill are in the repository more than once: the guide as
+// its AGENTS.md, and both in the demo, as the commands write them into an app.
+func TestTheRepositorysCopiesAreCurrent(t *testing.T) {
+	for file, want := range map[string]string{
+		"AGENTS.md":                        string(guide),
+		"demo/" + guideFile:                string(guide),
+		"demo/" + skillDir + "/SKILL.md":   string(skill),
+		"demo/" + skillDir + "/iridium.md": iridium.AgentsGuide,
+	} {
+		got, err := os.ReadFile(filepath.Join("../..", file))
+		if err != nil {
+			t.Error(err)
+		} else if string(got) != want {
+			t.Errorf("%s isn't the copy this version has: run go generate ./internal/scaffold, then go run . iridium:install --skill in demo/", file)
+		}
 	}
 }

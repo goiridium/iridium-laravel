@@ -32,7 +32,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	force := flags.Bool("force", false, "overwrite the files when they are there")
 	noGenerate := flags.Bool("no-generate", false, "leave go generate to you")
-	skill := flags.Bool("skill", false, "only write the agent skill again")
+	skill := flags.Bool("skill", false, "only write the agent skill and guide again")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}

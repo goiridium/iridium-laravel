@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/goiridium/iridium"
@@ -18,17 +19,26 @@ import (
 //go:embed skill/SKILL.md
 var skill []byte
 
+// guide is the repository's AGENTS.md, how to build a Laravel for Go app with
+// Iridium. Embedding can't reach it there, so go generate copies it here.
+//
+//go:generate cp ../../AGENTS.md iridium-laravel-agents.md
+//go:embed iridium-laravel-agents.md
+var guide []byte
+
 const (
 	panelsDir   = "iridium/panels"
 	bootstrap   = "bootstrap/app.go"
 	skillDir    = ".agents/skills/iridium-admin-panels"
 	skillName   = "iridium-admin-panels"
 	skillBullet = "- `iridium-admin-panels` — Iridium admin panels served by the iridiumlaravel plugin: resources on laraveldriver, sign-in, policies, live updates, validation, files, notifications, and testing them."
+	guideFile   = "iridium-laravel-agents.md"
+	guideNote   = "## Iridium Admin Panels\n\n`iridium/` holds the app's admin panels, which the iridiumlaravel plugin serves at `/admin`. Read `" + guideFile + "` before you build or change them: the order to work in, from a model to a tested resource, and what in Iridium's own guide works differently in a Laravel app.\n"
 )
 
 // Install adds Iridium's admin panels to the application: an admin panel at
 // /admin in iridium/panels, the plugin serving it in bootstrap/app.go, and
-// the agent skill. It keeps what is already there.
+// the agent skill and guide. It keeps what is already there.
 func (p *Project) Install() error {
 	user, err := p.laravelUser()
 	if err != nil {
@@ -63,6 +73,9 @@ func (p *Project) Install() error {
 		p.printf("\nThere is no models.User that Laravel signs in (with an AuthIdentifier method), so\n")
 		p.printf("nobody can sign in to the panel yet: give the plugin your user type with\n")
 		p.printf("SignInWithLaravel[YourUser]() in bootstrap/app.go.\n")
+	} else {
+		p.printf("\nEvery user who can sign in to the app can open the panel. To let in only some, give\n")
+		p.printf("SignInWithLaravel the option iridiumlaravel.Only(ability) in bootstrap/app.go.\n")
 	}
 	return nil
 }
@@ -184,9 +197,9 @@ func lastOf[T ast.Node](nodes []T) ast.Node {
 	return nodes[len(nodes)-1]
 }
 
-// UpdateSkill writes the agent skill again, the one this version of the
-// plugin carries, and lists it in AGENTS.md if it isn't. It changes nothing
-// else: run it after upgrading the plugin.
+// UpdateSkill writes the agent skill and guide again, the ones this version
+// of the plugin carries, and names them in AGENTS.md if it doesn't. It
+// changes nothing else: run it after upgrading the plugin.
 func (p *Project) UpdateSkill() error {
 	force := p.Force
 	p.Force = true
@@ -195,27 +208,41 @@ func (p *Project) UpdateSkill() error {
 }
 
 // installSkill writes the agent skill, with Iridium's own guide beside it,
-// and lists it in AGENTS.md.
+// and the guide to building the app, and names both in AGENTS.md.
 func (p *Project) installSkill() error {
-	for rel, content := range map[string][]byte{
-		skillDir + "/SKILL.md":   skill,
-		skillDir + "/iridium.md": []byte(iridium.AgentsGuide),
+	for _, file := range []struct {
+		rel     string
+		content []byte
+	}{
+		{skillDir + "/SKILL.md", skill},
+		{skillDir + "/iridium.md", []byte(iridium.AgentsGuide)},
+		{guideFile, guide},
 	} {
-		wrote, err := p.write(rel, content)
+		wrote, err := p.write(file.rel, file.content)
 		if err != nil {
 			return err
 		}
-		p.report(wrote, rel)
+		p.report(wrote, file.rel)
 	}
 	path := p.path("AGENTS.md")
-	guide, err := os.ReadFile(path)
+	before, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil || bytes.Contains(guide, []byte(skillName)) {
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, listSkill(guide), 0o644); err != nil {
+	after := before
+	if !bytes.Contains(after, []byte(skillName)) {
+		after = listSkill(after)
+	}
+	if !bytes.Contains(after, []byte(guideFile)) {
+		after = slices.Concat(bytes.TrimRight(after, "\n"), []byte("\n\n"+guideNote))
+	}
+	if bytes.Equal(after, before) {
+		return nil
+	}
+	if err := os.WriteFile(path, after, 0o644); err != nil {
 		return err
 	}
 	p.printf("  updated  AGENTS.md\n")

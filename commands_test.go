@@ -13,8 +13,8 @@ import (
 )
 
 // The plugin's commands scaffold the application they run in:
-// iridium:install adds the panels and the skill, and iridium:make-resource
-// a model's resource in the admin panel.
+// iridium:install adds the panels, the skill and the guide, and
+// iridium:make-resource a model's resource in the admin panel.
 func TestTheCommandsScaffoldTheApp(t *testing.T) {
 	dir := t.TempDir()
 	for rel, content := range map[string]string{
@@ -56,5 +56,6 @@ func TestTheCommandsScaffoldTheApp(t *testing.T) {
 
 	client.Command("iridium:install --skill").AssertSuccessful().
 		AssertOutputContains("created  .agents/skills/iridium-admin-panels/SKILL.md").
+		AssertOutputContains("created  iridium-laravel-agents.md").
 		AssertOutputMissing("iridium/panels")
 }

@@ -13,7 +13,8 @@ import (
 // installCommand is iridium:install. It needs the plugin listed already, so
 // an application's first install is go run
 // github.com/goiridium/iridium-laravel/cmd/iridium-laravel install; run
-// iridium:install --skill after an upgrade to bring the skill up to date.
+// iridium:install --skill after an upgrade to bring the agent skill and guide
+// up to date.
 type installCommand struct {
 	base  string
 	force bool
@@ -22,12 +23,12 @@ type installCommand struct {
 
 func (*installCommand) Name() string { return "iridium:install" }
 func (*installCommand) Description() string {
-	return "Add Iridium's admin panels: a panel at /admin, the plugin in bootstrap/app.go and the agent skill"
+	return "Add Iridium's admin panels: a panel at /admin, the plugin in bootstrap/app.go, and the agent skill and guide"
 }
 
 func (c *installCommand) Flags(flags *flag.FlagSet) {
-	flags.BoolVar(&c.force, "force", false, "Overwrite the panels and the skill when they are there")
-	flags.BoolVar(&c.skill, "skill", false, "Only write the agent skill again, as this version of the plugin has it")
+	flags.BoolVar(&c.force, "force", false, "Overwrite the panels, the skill and the guide when they are there")
+	flags.BoolVar(&c.skill, "skill", false, "Only write the agent skill and guide again, as this version of the plugin has them")
 }
 
 func (c *installCommand) Run(_ context.Context, out *console.Console) error {

@@ -5,7 +5,7 @@ description: Builds Iridium admin panels in a Laravel for Go app through the iri
 
 # Iridium admin panels (iridiumlaravel)
 
-Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-laravel` plugin serves them on Laravel's router, on Laravel's database, users, policies, queue and disks. Read `iridium.md` beside this file, Iridium's own guide, for Iridium itself: resources, tables, forms, pages, actions and its alias generator. This skill covers what the plugin adds.
+Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-laravel` plugin serves them on Laravel's router, on Laravel's database, users, policies, queue and disks. Read `iridium.md` beside this file, Iridium's own guide, for Iridium itself: resources, tables, forms, pages, actions and its alias generator. This skill covers what the plugin adds. To build a new app, or to add a model and its resource, follow the steps in `iridium-laravel-agents.md` at the app's root.
 
 ## Layout
 
@@ -76,7 +76,7 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 ## Testing
 
 - Write feature tests with the app's `tests.New(t)`: `client.NewBrowser().ActingAs(&user)` signs that user in to the panels too.
-- Iridium's forms and actions post as htmx does: load the page, then post to the action with `HX-Request: true` and the page's `X-CSRF-Token` response header.
+- Iridium's forms and actions post as htmx does: load the page, then post to the action with `HX-Request: true` and the page's `X-CSRF-Token` response header. A form is posted to its page's path and `/form/action`, and also needs the value of the page's hidden `_iridium_state` field: `iridium-laravel-agents.md` has a `submit` helper.
 - Toasts and refreshes go over the user's event stream: watch `plugin.App().Broker().Relay(func(e sse.Envelope) {...})` to assert on them (`e.UserID` is the user's `GetID()`, a string). The response to an htmx request ends with the toasts it sent, too, but encoded in a comment.
 - `iridiumtest.NewFakeS3(t, bucket).Env()` gives an `s3` disk on an in-memory bucket.
 - A process serves one Iridium app, built from the first app's plugin options.

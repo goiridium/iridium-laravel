@@ -11,15 +11,17 @@ Iridium `v0.4.1-alpha.3`, whose [core changes](#iridium-core-changes) the plugin
 ```sh
 go get github.com/goiridium/iridium-laravel
 go run github.com/goiridium/iridium-laravel/cmd/iridium-laravel install
+go mod tidy
 laravel iridium:make-resource Post
 laravel serve   # then open /admin
 ```
 
-`install` writes an admin panel at `/admin` (`iridium/panels`) with a user menu to log out, lists the plugin in `bootstrap/app.go` by editing its
-syntax tree, and adds the `iridium-admin-panels` agent skill to `.agents/skills/` and `AGENTS.md`. When `models.User`
-is a Laravel user (it has `auth.Authenticatable`'s methods), the panels sign users in with Laravel's session. It keeps
-files that are there; `--force` writes them again. After upgrading the plugin, `laravel migrate` brings its own tables
-up to date, and `laravel iridium:install --skill` writes the skill again and changes nothing else.
+`install` writes an admin panel at `/admin` (`iridium/panels`) with a user menu to log out, lists the plugin in
+`bootstrap/app.go` by editing its syntax tree, and adds what a [coding agent](#building-with-agents) needs. When
+`models.User` is a Laravel user (it has `auth.Authenticatable`'s methods), the panels sign users in with Laravel's
+session. Every user who can sign in to the app can then open the panel: [`Only`](#signing-in) limits who may. `install`
+keeps files that are there; `--force` writes them again. After upgrading the plugin, `laravel migrate` brings its own
+tables up to date, and `laravel iridium:install --skill` writes the agents' files again and changes nothing else.
 
 `iridium:make-resource Post` writes `iridium/resources/post_resource` (a table, forms and pages on
 [`laraveldriver`](#models)), adds it to the admin panel's items, and runs `go generate` for the typed helpers Iridium's
@@ -47,6 +49,18 @@ func NewAdminApp(mux *http.ServeMux, cfg *config.IridiumConfig) (*iridium.Iridiu
 	return app.RegisterPanels(NewAdminPanel(mux)), nil
 }
 ```
+
+## Building with agents
+
+[AGENTS.md](AGENTS.md) takes a coding agent from an empty folder to a Laravel app with a gated, tested panel. To start
+an app with one, give it the file's address:
+
+> Read https://raw.githubusercontent.com/goiridium/iridium-laravel/main/AGENTS.md, then build a Laravel app with an
+> admin panel for orders and customers.
+
+`install` writes the same guide into the app as `iridium-laravel-agents.md`, and the `iridium-admin-panels` skill, with
+every option of the plugin, into `.agents/skills/`. The app's `AGENTS.md` names both, so an agent working there finds
+them.
 
 ## What the plugin does
 
