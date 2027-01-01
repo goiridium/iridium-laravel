@@ -198,11 +198,12 @@ func TestTheFiltersChooseTheRuns(t *testing.T) {
 	browser.Get("/ops/workflow-runs").AssertOK().AssertSee("Any status").AssertDontSee("Any workflow")
 }
 
-// save saves n runs, run-0000 first.
-func save(t *testing.T, app *resourcetest.App, n int) {
+// save saves the runs numbered from first up to end, such as run-0000, oldest
+// first.
+func save(t *testing.T, app *resourcetest.App, first, end int) {
 	t.Helper()
 	ctx := app.Context()
-	for i := range n {
+	for i := first; i < end; i++ {
 		_, err := workflow.From(ctx).Store().Create(ctx, workflow.NewRun{
 			ID: workflow.RunID(fmt.Sprintf("run-%04d", i)), Workflow: "app/workflows.Nightly", Input: "{}", Context: "{}",
 			Connection: "database", Queue: "default", CreatedAt: app.Now(), WakeAt: app.Now(),
@@ -219,17 +220,25 @@ func reaches(runs int) string { return fmt.Sprintf(`data-total-records="%d"`, ru
 
 func TestTheTableLoadsMoreAsItScrolls(t *testing.T) {
 	app := serve(t)
-	save(t, app, 60)
+	save(t, app, 0, 60)
 	browser := app.As(resourcetest.Operator)
 	browser.Get(tableURL).AssertOK().AssertSee("run-0059").AssertSee("run-0010").AssertDontSee("run-0009").AssertSeeHTML(reaches(51)).
 		AssertSee("workflows.Nightly").AssertDontSee("app/workflows.Nightly")
 	browser.Get(tableURL + "?page=2").AssertOK().AssertSee("run-0009").AssertSee("run-0000").AssertDontSee("run-0010").AssertSeeHTML(reaches(60))
+
+	// The browser asks for the rows after the last one it has, and gets none
+	// once a new run has moved them: it then loads its rows again.
+	const moved = "X-Iridium-Table-Moved"
+	next := list + "/table/row?loaded_from_page=2&loaded_through_page=2&row_before=run-0010"
+	browser.Get(next).AssertOK().AssertSee("run-0009").AssertSee("run-0000").AssertDontSee("run-0010").AssertHeaderMissing(moved)
+	save(t, app, 60, 61)
+	browser.Get(next).AssertOK().AssertDontSee("run-0009").AssertHeader(moved, "true")
 }
 
 // Reading a page reads the runs above it too, so the table stops at 1,000.
 func TestTheTableStopsAtAThousandRuns(t *testing.T) {
 	app := serve(t)
-	save(t, app, listed+1)
+	save(t, app, 0, listed+1)
 	browser := app.As(resourcetest.Operator)
 	browser.Get(tableURL + "?page=19").AssertOK().AssertSee("run-0051").AssertSeeHTML(reaches(951))
 	browser.Get(tableURL + "?page=20").AssertOK().AssertSee("run-0050").AssertSee("run-0001").AssertSeeHTML(reaches(listed))

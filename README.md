@@ -4,7 +4,7 @@ Serves [Iridium](https://goiridium.dev) admin panels inside a [Laravel for Go](h
 app, as a Laravel package. Iridium core does not import Laravel; this module imports both.
 
 Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.4.0` and
-Iridium `v0.4.1-alpha.1`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
+Iridium `v0.4.1-alpha.3`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
 
 ## Install
 
@@ -421,7 +421,7 @@ docker compose -f testbench/compose.yaml run --rm bench
 
 ## Iridium core changes
 
-The plugin needs Iridium `v0.4.1-alpha.1` or newer: its guards, per-app state, `auth.Response`, context-taking stores and
+The plugin needs Iridium `v0.4.1-alpha.3` or newer: its guards, per-app state, `auth.Response`, context-taking stores and
 drivers ([goiridium/iridium#89](https://github.com/goiridium/iridium/pull/89)), callbacks that return errors
 ([goiridium/iridium#90](https://github.com/goiridium/iridium/pull/90)), and `ctxrules.PathOf`, which finds a field
 by its Go path. [`core-issues/`](core-issues/) has the hooks the plugin asked for.
