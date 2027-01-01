@@ -419,7 +419,8 @@ func TestAdminsSeeThePosts(t *testing.T) {
 ```
 
 - Iridium's forms and actions post as htmx does: load the page, then post with `HX-Request: true` and the page's
-  `X-CSRF-Token` response header.
+  `X-CSRF-Token` response header. A form is posted to its page's path and `/form/action`, with the page's hidden
+  `_iridium_state` field too; [AGENTS.md](AGENTS.md#8-test-it) has a helper for it.
 - Toasts and refreshes go over the user's event stream: `plugin.App().Broker().Relay(fn)` sees them. The response to
   an htmx request ends with the toasts it sent, too, encoded in a comment.
 - `iridiumtest.NewFakeS3(t, bucket)` is an in-memory bucket; its `Env()` points the `s3` disk at it.

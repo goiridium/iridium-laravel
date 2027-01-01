@@ -60,7 +60,7 @@ func ListTable(d driver.IDriver[models.Post]) *table.TableDefinition[models.Post
 			ImageColumn("Image").StateFn(laravelfiles.ColumnURL[models.Post](images, models.ImagesDir)),
 			TextColumn("Title").Searchable().Sortable(),
 			TextColumn("Published"),
-			TextColumn("CreatedAt").Label("Created").Sortable(),
+			TextColumn("CreatedAt").Label("Created").DateTime().Sortable(),
 		).
 		RowActions(DeleteRow()).
 		BulkActions(PublishSelected(), DeleteSelected())
