@@ -3,7 +3,7 @@
 Serves [Iridium](https://goiridium.dev) admin panels inside a [Laravel for Go](https://github.com/laravel/go-framework)
 app, as a Laravel package. Iridium core does not import Laravel; this module imports both.
 
-Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.4.0` and
+Status: every phase of [the plan](INTEGRATION-PLAN.md) (0–9) is built, against `go.laravel.com v0.7.0` and
 Iridium `v0.4.1-alpha.3`, whose [core changes](#iridium-core-changes) the plugin needs. Like Iridium, it is in alpha.
 
 ## Install
@@ -57,9 +57,9 @@ mounts it.
 Building:
 
 1. fills in the Iridium settings the app left at their defaults, from Laravel's: `AppKey` and `AppEncryptionKey`
-   (HKDF from `APP_KEY`, separate keys), `APP_NAME`, the environment (Iridium's `config.ParseEnv`: `local` → development,
-   `testing` → test, `staging` → staging, anything else → production), UTC, storage paths under Laravel's base path, and the log level.
-   Cookie settings stay Iridium's, which are stricter than Laravel's;
+   (HKDF from `APP_KEY`, separate keys), `APP_NAME`, `APP_LOCALE`, the environment (Iridium's `config.ParseEnv`:
+   `local` → development, `testing` → test, `staging` → staging, anything else → production), UTC, storage paths under
+   Laravel's base path, and the log level. Cookie settings stay Iridium's, which are stricter than Laravel's;
 2. with `WithGORM()` only, for panels still on Iridium's `gormdriver`: opens GORM on `DATABASE_URL` without
    connecting, through Laravel's own driver (SQLite or Postgres) so both pools share Laravel's settings; the
    builder passes `plugin.DB()` to `gormdriver.New`. Other databases need `WithGORM(iridiumlaravel.GORMDialector(...))`. Panels on
@@ -105,12 +105,22 @@ signed link. Its options:
 - `Only(ability)` admits only the users a Laravel ability allows, such as admins.
 - `VerifiedEmail()` admits only users who verified their email address.
 - `NameAsLogin()` names the first panel's sign-in page `login`, so the app's own pages sign in there too.
-- `SignInLimit(rate.PerMinute(n))` sets how many failed sign-ins an address may have from one IP.
+- `SignInLimit(rate.PerHour(n))` limits the failed sign-ins an email address may have from one network, on top of
+  Laravel's own five a minute, which the app's logins count towards too.
 
 The page's "Remember me" is Laravel's: its cookie signs the user back in, to the app and the panels alike, for 400
 days. `auth.Session[models.User]{RememberFor: 30 * 24 * time.Hour}` shortens that.
 
-The page dispatches the events Laravel's own `auth.AttemptThrottled` does, so an app that listens for
+A user who turned on Laravel's [two-factor authentication](https://laravel.com/go/docs/two-factor-authentication)
+enters their password on the panel's page and their code on the app's own, which Laravel requires: the route named
+`two-factor.challenge`. Its handler ends with `auth.RedirectIntendedRoute`, as in Laravel's docs, and so returns them to
+the panel. When a challenge expires, the docs' handler sends the user to the route named `login`, so an app without a
+login of its own needs `NameAsLogin()`. The sign-in page shows the `status` message Laravel leaves for it.
+
+The page is in the request's [language](https://laravel.com/go/docs/localization): its labels where Iridium has that
+language, and its messages, most of them Laravel's own, as the app's `lang` files translate them.
+
+The page dispatches the events Laravel's own `auth.Attempt` does, so an app that listens for
 `auth.LoginFailed[models.User]` or `auth.LoginThrottled` hears of sign-ins on a panel too. `LoginFailed` names the user
 only when the password was right and the panels turned them away; for a wrong password its `User` is nil, even if the
 account exists.
@@ -130,7 +140,8 @@ and `VerifiedEmail` apply to these users as well. "Log out" can end only a Larav
 menu at the proxy's own sign-out page instead.
 
 `Users(users)` keeps Iridium's own sign-in and sessions, in the Bare group, for Laravel's users: signing in
-to the panels doesn't sign in to the app.
+to the panels doesn't sign in to the app. Iridium's sign-in asks for a password only, so it refuses users who turned on
+two-factor authentication, as it does a wrong password, and the log says why.
 
 ## Authorization
 

@@ -184,6 +184,11 @@ func GORMDialector(fn func(cfg *config.Config) (gorm.Dialector, error)) GORMOpti
 // in to the app, and its sessions and keys are Iridium's own (rotating
 // APP_KEY signs everyone out of the panels). SignInWithLaravel shares one
 // sign-in instead.
+//
+// Iridium's sign-in asks for a password only, so a user who turned on
+// Laravel's two-factor authentication can't sign in to the panels: they are
+// refused as with a wrong password, and the log says why. Use
+// SignInWithLaravel for them.
 func (p *Plugin) Users[U auth.Authenticatable](users auth.Users[U]) *Plugin {
 	p.users = true
 	p.cfg.Guard = sessionguard.New(provider[U]{users: users})
@@ -341,7 +346,7 @@ func (p *Plugin) routes(b *built, paths []string, group Group) func(*routing.Rou
 		if len(paths) == 0 {
 			return
 		}
-		r := route.Limits(b.limits()).Middleware(web.MiddlewareFunc(clientAddress), web.MiddlewareFunc(carryRequest))
+		r := route.Limits(b.limits()).Middleware(web.MiddlewareFunc(limitUploads), web.MiddlewareFunc(clientAddress), web.MiddlewareFunc(carryRequest))
 		if group == Web {
 			r = r.Without(slices.Concat([]web.Middleware{middleware.ValidateCSRFToken{}}, p.without)...).
 				Middleware(checkCookies(CookieNames(b.cfg)))

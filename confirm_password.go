@@ -1,12 +1,13 @@
 package iridiumlaravel
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 
 	"go.laravel.com/hash"
+	"go.laravel.com/lang"
 	"go.laravel.com/rate"
 
 	"github.com/goiridium/iridium/core"
@@ -21,11 +22,14 @@ import (
 // nothing.
 const ConfirmPasswordField = "current_password"
 
-// Messages ConfirmPassword shows under its field.
+// Messages ConfirmPassword shows under its field, in the request's language
+// if the app translates them. All but uncheckedPassword are Laravel's own;
+// :seconds is the wait.
 const (
-	wrongPassword       = "The password is incorrect."
-	tooManyConfirmTries = "Too many attempts. Please try again in %d seconds."
-	uncheckedPassword   = "The password couldn't be checked. Please try again."
+	wrongPassword      = "The password is incorrect."
+	confirmAgainSecond = "Too many attempts. Please try again in :seconds second."
+	confirmAgain       = "Too many attempts. Please try again in :seconds seconds."
+	uncheckedPassword  = "The password couldn't be checked. Please try again."
 )
 
 // confirmLimit is how many wrong passwords ConfirmPassword takes from a user
@@ -63,8 +67,9 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 	// logged instead.
 	failed := func(what string, err error) error {
 		slog.ErrorContext(r.Context(), "iridium: ConfirmPassword "+what, "error", err)
-		return rules.NewValidationError(uncheckedPassword)
+		return rules.NewValidationError(lang.Get(r.Context(), uncheckedPassword))
 	}
+	wrong := func() error { return rules.NewValidationError(lang.Get(r.Context(), wrongPassword)) }
 	password, err := ctx.GetRaw(ConfirmPasswordField)
 	if err != nil {
 		return failed("couldn't read its field", err)
@@ -74,11 +79,11 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 	}
 	found, ok := ctx.User()
 	if !ok || user.IsNil(found) {
-		return rules.NewValidationError(wrongPassword)
+		return wrong()
 	}
 	passwordHash, ok := passwordHashOf(found)
 	if !ok {
-		return rules.NewValidationError(wrongPassword)
+		return wrong()
 	}
 	key := "iridium-confirm-password:" + found.GetID()
 	// The try counts before the password is checked, as in Laravel's login
@@ -86,17 +91,24 @@ func checkPassword[T core.Model](ctx *ctxform.Field[T]) error {
 	// hashes are checked. The right password clears the count.
 	if _, err := rate.Attempt(r.Context(), key, confirmLimit); err != nil {
 		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-			return rules.NewValidationError(fmt.Sprintf(tooManyConfirmTries, int(math.Ceil(tooMany.RetryAfter.Seconds()))))
+			return rules.NewValidationError(waitMessage(r.Context(), tooMany, confirmAgainSecond, confirmAgain))
 		}
 		return failed("couldn't count the try", err)
 	}
 	if !hash.Check(password, passwordHash) {
-		return rules.NewValidationError(wrongPassword)
+		return wrong()
 	}
 	if err := rate.Clear(r.Context(), key); err != nil {
 		slog.ErrorContext(r.Context(), "iridium: ConfirmPassword couldn't clear the user's wrong passwords", "error", err)
 	}
 	return nil
+}
+
+// waitMessage is one of Laravel's two messages for a limit that was reached,
+// for a wait of one second and of more, in ctx's language.
+func waitMessage(ctx context.Context, tooMany *rate.TooManyAttemptsError, second, seconds string) string {
+	wait := max(int(math.Ceil(tooMany.RetryAfter.Seconds())), 1)
+	return lang.Choice(ctx, wait, second, seconds, "seconds", wait)
 }
 
 // passwordHashOf is the hash of found's password: Iridium's

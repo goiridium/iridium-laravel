@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/lang"
 	"go.laravel.com/rate"
 	"go.laravel.com/str"
 	"go.laravel.com/urls"
@@ -20,14 +21,25 @@ import (
 	"github.com/goiridium/iridium-laravel/internal/signinpage"
 )
 
-// Messages the sign-in page shows. failed and throttled are
-// auth.AttemptThrottled's own; :seconds is the wait.
+// Messages the sign-in page shows, in the request's language if the app
+// translates them. failed and the throttled ones are auth.Attempt's own;
+// :seconds is the wait.
 const (
-	failed        = "These credentials do not match our records."
-	throttled     = "Too many login attempts. Please try again in :seconds seconds."
-	verifyAddress = "Verify your email address to continue: follow the link we sent you."
-	noAccess      = "This account can't use this panel. Sign in with another account."
+	failed          = "These credentials do not match our records."
+	throttledSecond = "Too many login attempts. Please try again in :seconds second."
+	throttled       = "Too many login attempts. Please try again in :seconds seconds."
+	verifyAddress   = "Verify your email address to continue: follow the link we sent you."
+	noAccess        = "This account can't use this panel. Sign in with another account."
 )
+
+// laravelLimit is Laravel's own limit on the passwords it checks for a login
+// from one network, which auth.Validate applies.
+var laravelLimit = rate.PerMinute(5)
+
+// intendedKey is the session key of the page auth.RedirectIntended goes to,
+// which Laravel sets for a guest auth.Authenticate turned away, and doesn't
+// export.
+const intendedKey = "url.intended"
 
 // signInForm is the sign-in page's form.
 type signInForm struct {
@@ -61,16 +73,17 @@ func (s *signIn) show(panelPath string) web.Handler {
 			if urls.Has(r, "verification.notice") {
 				return web.RedirectRoute("verification.notice")
 			}
-			status, notice = http.StatusForbidden, verifyAddress
+			status, notice = http.StatusForbidden, lang.Get(r, verifyAddress)
 		case refused:
-			status, notice = http.StatusForbidden, noAccess
+			status, notice = http.StatusForbidden, lang.Get(r, noAccess)
 		}
 		return s.render(r, panelPath, notice, status)
 	}
 }
 
 // render renders the sign-in page with the errors and email address the
-// last failed attempt flashed.
+// last failed attempt flashed, and the status message another page did: that
+// a two-factor challenge expired, say, or that the password was reset.
 func (s *signIn) render(r *web.Request, panelPath, notice string, status int) *web.Response {
 	page := signinpage.Page{
 		Action: r.URL.RequestURI(),
@@ -78,6 +91,7 @@ func (s *signIn) render(r *web.Request, panelPath, notice string, status int) *w
 		Notice: notice,
 		Errors: map[string][]string{},
 	}
+	page.Status, _ = r.Session().Value[string]("status")
 	for field, messages := range r.Session().Errors("").All() {
 		page.Errors[field] = messages
 	}
@@ -87,8 +101,10 @@ func (s *signIn) render(r *web.Request, panelPath, notice string, status int) *w
 	if remember, ok := r.Session().OldInput("remember"); ok {
 		page.Remember = remember != nil && remember != false && remember != "" && remember != "0"
 	}
-	// The page renders with the app's settings (its name and icon, its assets).
+	// The page renders with the app's settings (its name and icon, its assets),
+	// and in the language of Laravel's messages on it where Iridium has it.
 	ctx := context.WithValue(appContext(r.Context()), ctxkeys.PanelPath, panelPath)
+	ctx = context.WithValue(ctx, ctxkeys.Locale, lang.Locale(r))
 	var html strings.Builder
 	if err := page.Component().Render(ctx, &html); err != nil {
 		return web.Fail(fmt.Errorf("iridium: rendering the sign-in page: %w", err))
@@ -97,66 +113,104 @@ func (s *signIn) render(r *web.Request, panelPath, notice string, status int) *w
 }
 
 // store signs a user in from the sign-in page: Laravel validates the form,
-// counts the attempt by email address and IP address, and checks the
-// password through the app's Users provider; auth.Login then signs the user
-// in, and the count is cleared. A user Only refuses fails as a wrong
-// password does, so the page doesn't tell who may use the panel.
+// the attempt is counted (see attempt), and Laravel checks the password
+// through the app's Users provider; auth.LoginWithTwoFactor then signs the
+// user in, or has them enter a code first, and the count is cleared. A user
+// Only refuses fails as a wrong password does, so the page doesn't tell who
+// may use the panel.
 //
 // It does what auth.AttemptThrottled does, with the panels' check of the user
 // between the password and the login, so it dispatches the same events: an
 // app that listens for failed sign-ins hears of the panels' too. The sign-in
-// of a user the panels turn away fails as well. auth.Validate and auth.Login
-// dispatch the events that aren't dispatched here.
-//
-// As in Laravel's own login throttling, the attempt counts before the
-// password is checked, so attempts sent at once can't slip past the limit
-// while their passwords are checked, and the key ignores accents, which
-// MySQL's default collations ignore when they find the user.
+// of a user the panels turn away fails as well. auth.Validate and
+// auth.LoginWithTwoFactor dispatch the events that aren't dispatched here.
 func (s *signIn) store(panelPath string) web.Handler {
 	return func(r *web.Request) *web.Response {
 		form, err := r.Validate[signInForm]()
 		if err != nil {
 			return web.Fail(err)
 		}
-		key := "iridium-login:" + strings.ToLower(str.ASCII(strings.TrimSpace(form.Email))) + "|" + r.IP()
-		if _, err := rate.Attempt(r, key, s.limit); err != nil {
-			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-				announce(r, auth.LoginThrottled{Login: form.Email, IP: r.IP(), RetryAfter: tooMany.RetryAfter})
-				return web.Fail(tooMany.On("email", throttled))
-			}
+		clear, err := s.attempt(r, form.Email)
+		if err != nil {
 			return web.Fail(err)
 		}
 		announce(r, auth.AttemptingLogin{Login: form.Email, Remember: form.Remember})
 		u, err := s.users.validate(r, form.Email, form.Password)
 		if err != nil {
+			// Laravel's own limit, which the app's logins count towards too,
+			// has its error on the field auth.Session's Username names.
+			if over, ok := errors.AsType[*web.InputError](err); ok && len(over.Fields) > 0 {
+				return web.InvalidErrors(validation.Errors{{Field: "email", Messages: over.Fields[0].Messages}})
+			}
 			return web.Fail(err)
 		}
 		standing := s.judge(r, u)
 		if standing == guest || standing == refused {
 			s.users.failed(r, form.Email, u)
-			return web.Invalid("email", failed)
+			return web.Invalid("email", lang.Get(r, failed))
 		}
-		if err := rate.Clear(r, key); err != nil {
+		if err := clear(); err != nil {
 			return web.Fail(err)
 		}
-		if standing == unverified {
-			if !urls.Has(r, "verification.notice") {
-				s.users.failed(r, form.Email, u)
-				return web.Invalid("email", verifyAddress)
-			}
-			if err := u.login(r, form.Remember); err != nil {
-				return web.Fail(err)
-			}
-			return web.RedirectRoute("verification.notice")
+		if standing == unverified && !urls.Has(r, "verification.notice") {
+			s.users.failed(r, form.Email, u)
+			return web.Invalid("email", lang.Get(r, verifyAddress))
 		}
+		to := r.URL.Query().Get("to")
 		if err := u.login(r, form.Remember); err != nil {
+			// The app's page for the code ends with auth.RedirectIntended.
+			if errors.Is(err, auth.ErrTwoFactorRequired) && (to != "" || !r.Session().Exists(intendedKey)) {
+				r.Session().Put(intendedKey, urls.To(r, s.target(to, panelPath)))
+			}
 			return web.Fail(err)
 		}
-		if to := r.URL.Query().Get("to"); to != "" {
+		switch {
+		case standing == unverified:
+			return web.RedirectRoute("verification.notice")
+		case to != "":
 			return web.Redirect(s.target(to, panelPath))
 		}
 		return auth.RedirectIntended(panelPath)
 	}
+}
+
+// attempt counts an attempt to sign in as login, and returns what clears the
+// count once the user may sign in. Over a limit, it fails with the error to
+// show.
+//
+// As in Laravel's own login throttling, the attempt counts before the
+// password is checked, so attempts sent at once can't slip past the limit
+// while their passwords are checked, and the key ignores accents, which
+// MySQL's default collations ignore when they find the user.
+//
+// auth.Validate counts attempts too, but starts over after any right
+// password. So Laravel's limit counts here as well: a user Only refuses
+// reaches it as with wrong passwords, which a looser limit would tell apart.
+func (s *signIn) attempt(r *web.Request, login string) (clear func() error, err error) {
+	limits := []rate.Limit{laravelLimit}
+	if s.limit != laravelLimit {
+		limits = append(limits, s.limit)
+	}
+	var keys []string
+	for _, limit := range limits {
+		key := "iridium-login:" + limit.String() + ":" + strings.ToLower(str.ASCII(strings.TrimSpace(login))) + "|" + r.IPNetwork()
+		if _, err := rate.Attempt(r, key, limit); err != nil {
+			if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+				announce(r, auth.LoginThrottled{Login: login, IP: r.IP(), RetryAfter: tooMany.RetryAfter})
+				return nil, tooMany.On("email", waitMessage(r, tooMany, throttledSecond, throttled))
+			}
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return func() error {
+		for _, key := range keys {
+			if err := rate.Clear(r, key); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
 }
 
 // logout ends the Laravel session, from the signed link LogoutURL makes,

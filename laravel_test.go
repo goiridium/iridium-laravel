@@ -148,7 +148,7 @@ func TestBuildingOpensNoConnection(t *testing.T) {
 
 func TestIridiumSeesTheVisitorBehindATrustedProxy(t *testing.T) {
 	trusting := laravel.Options{Middleware: func(m *laravel.Middleware, _ *config.Config) {
-		m.Proxies = []string{"10.0.0.0/8"}
+		m.TrustedProxies = []string{"10.0.0.0/8"}
 	}}
 	for _, tc := range []struct {
 		name    string
@@ -163,6 +163,26 @@ func TestIridiumSeesTheVisitorBehindATrustedProxy(t *testing.T) {
 			Get("/admin/_test/request").AssertOK().Body
 		if !strings.HasPrefix(body, tc.want) {
 			t.Errorf("%s: Iridium saw %q, want %q", tc.name, strings.SplitN(body, "\n", 2)[0], strings.TrimSpace(tc.want))
+		}
+	}
+}
+
+// Iridium reads its own forms. Laravel holds one with uploads to Iridium's
+// MaxMultiPartFormSizeBytes, 12 MiB here, and any other body to 10 MiB.
+func TestBodiesMayBeAsLargeAsIridiumTakes(t *testing.T) {
+	client, _ := serve(t, iridiumlaravel.Web, laravel.Options{})
+	for _, tc := range []struct {
+		name, contentType string
+		size              int
+		want              string
+	}{
+		{"an upload within the limit", "multipart/form-data; boundary=x", 11 << 20, "read it all"},
+		{"an upload over it", "multipart/form-data; boundary=x", 12<<20 + 1, "cut off"},
+		{"a large form", "application/x-www-form-urlencoded", 10 << 20, "read it all"},
+		{"a form over 10 MiB", "application/x-www-form-urlencoded", 10<<20 + 1, "cut off"},
+	} {
+		if got := client.PostBody("/admin/_test/body", tc.contentType, make([]byte, tc.size)).Body; !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s was answered %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

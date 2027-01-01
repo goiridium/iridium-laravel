@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -159,13 +160,26 @@ func (p *Plugin) callBuilder(mux *http.ServeMux) (*iridium.IridiumApp, error) {
 }
 
 // limits are Iridium's own caps on what it reads, for Laravel to enforce
-// too: a multipart body up to MaxMultiPartFormSizeBytes, and any other body
-// up to the 10 MiB Iridium allows a URL-encoded form. Laravel parses no body
-// on these routes, so its caps on field and file counts are lifted.
+// too: a multipart body up to MaxMultiPartFormSizeBytes (see limitUploads),
+// and any other body up to the 10 MiB Iridium allows a URL-encoded form.
+// Laravel parses no body on these routes, so its caps on field and file
+// counts are lifted.
 func (b *built) limits() web.Limits {
 	uploads := b.cfg.MaxMultiPartFormSizeBytes
 	if uploads <= 0 {
 		uploads = iconfig.New().MaxMultiPartFormSizeBytes
 	}
 	return web.Limits{Body: 10 << 20, Uploads: uploads, Fields: web.NoLimit, Files: web.NoLimit}
+}
+
+// limitUploads holds a multipart form to the route's limit on uploads.
+// Laravel applies that limit only to a form it parses itself, and Body to one
+// that Iridium does.
+func limitUploads(r *web.Request, next web.Next) *web.Response {
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && mediaType == "multipart/form-data" {
+		limits := r.Limits()
+		limits.Body = limits.Uploads
+		r.SetLimits(limits)
+	}
+	return next(r)
 }

@@ -4,6 +4,8 @@
 package signinpage
 
 import (
+	"go.laravel.com/lang"
+
 	"github.com/goiridium/iridium/config"
 	"github.com/goiridium/iridium/i18n"
 	"github.com/goiridium/iridium/view/blocks/fields"
@@ -28,6 +30,10 @@ type Page struct {
 	// Notice is shown above the form, such as a request to verify the email
 	// address.
 	Notice string
+	// Status is a message another page left for this one, such as that the
+	// password was reset. It takes the place of the subtitle, as Iridium's
+	// login page has it say that a session ended.
+	Status string
 	// Errors are each field's messages from the last failed attempt.
 	Errors map[string][]string
 }
@@ -42,7 +48,11 @@ templ (p Page) Component() {
 			<div data-login-card>
 				<div data-login-header>
 					<h1 data-login-title>{ i18n.T(ctx, "ui.example.welcome_back") }</h1>
-					<p data-login-subtitle>{ i18n.T(ctx, "ui.example.sign_in_subtitle") }</p>
+					if p.Status != "" {
+						<p data-login-subtitle role="status" data-sign-in-status>{ p.Status }</p>
+					} else {
+						<p data-login-subtitle>{ i18n.T(ctx, "ui.example.sign_in_subtitle") }</p>
+					}
 				</div>
 				if p.Notice != "" {
 					<div class="ir-validation-message" role="alert" data-sign-in-notice>
@@ -52,7 +62,7 @@ templ (p Page) Component() {
 				<div data-login-form>
 					<form id={ FormID } class="ir-form grid-cols-1" method="post" action={ templ.SafeURL(p.Action) }>
 						<input type="hidden" name="_token" value={ p.Token }/>
-						@field("email", "Email", p.Errors["email"]) {
+						@field("email", i18n.T(ctx, "ui.example.email"), p.Errors["email"]) {
 							<input
 								type="email"
 								name="email"
@@ -68,7 +78,7 @@ templ (p Page) Component() {
 								}
 							/>
 						}
-						@field("password", "Password", p.Errors["password"]) {
+						@field("password", i18n.T(ctx, "ui.example.password"), p.Errors["password"]) {
 							<input
 								type="password"
 								name="password"
@@ -87,7 +97,7 @@ templ (p Page) Component() {
 								<div class="ir-field-label-row">
 									<label class="ir-field-label" for="remember">
 										<input type="checkbox" class="ir-input" id="remember" name="remember" value="1" checked?={ p.Remember }/>
-										<span class="ir-field-label-inner">Remember me</span>
+										<span class="ir-field-label-inner">{ lang.Get(ctx, "Remember me") }</span>
 									</label>
 								</div>
 							</div>

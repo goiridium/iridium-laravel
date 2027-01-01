@@ -155,7 +155,7 @@ func boundBody(w http.ResponseWriter, r *http.Request, timeout time.Duration) {
 }
 
 // clientAddress gives Iridium the visitor's address that Laravel worked out
-// from its trusted proxies (Middleware.Proxies), as the request's
+// from its trusted proxies (Middleware.TrustedProxies), as the request's
 // RemoteAddr. Iridium counts sign-in attempts and event streams per client
 // by RemoteAddr, which behind a proxy would be the proxy's for everyone.
 func clientAddress(r *web.Request, next web.Next) *web.Response {

@@ -24,8 +24,12 @@ var (
 	errSales  = errors.New("no sales to show")
 )
 
-// readTimeout is the test app's read timeout.
-const readTimeout = time.Second
+// readTimeout is the test app's read timeout, and maxUpload its limit on a
+// form with uploads.
+const (
+	readTimeout = time.Second
+	maxUpload   = 12 << 20
+)
 
 // AdminApp is the tests' Iridium app: a panel at /admin with Iridium's
 // example dashboard, a route beneath it that reports what Iridium sees of a
@@ -34,6 +38,7 @@ const readTimeout = time.Second
 // that registers the plugin, so every test of the package serves this one.
 func AdminApp(mux *http.ServeMux, cfg *iconfig.IridiumConfig) (*iridium.IridiumApp, error) {
 	cfg.ReadTimeout = readTimeout
+	cfg.MaxMultiPartFormSizeBytes = maxUpload
 	mux.HandleFunc("POST /admin/_test/body", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			fmt.Fprintf(w, "cut off: %v", err)

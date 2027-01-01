@@ -36,9 +36,15 @@ import (
 // It puts Iridium's routes in the Web group, and serves a sign-in page at
 // each panel's /login, so an app needs no login of its own: it renders the
 // form, throttles attempts with Laravel's rate package, checks the
-// password through the app's Users provider and signs in with auth.Login.
-// Logging out from a panel (ctx.LogoutUser) ends the Laravel session through
-// a signed link. UseAppLogin sends users to the app's own login instead.
+// password through the app's Users provider and signs in with
+// auth.LoginWithTwoFactor. Logging out from a panel (ctx.LogoutUser) ends the
+// Laravel session through a signed link. UseAppLogin sends users to the app's
+// own login instead.
+//
+// A user who turned on Laravel's two-factor authentication goes from the
+// sign-in page to the app's page for the code, the route named
+// "two-factor.challenge", whose handler ends with auth.RedirectIntended or
+// auth.RedirectIntendedRoute and so returns them to the panel.
 //
 // A request guard in the web middleware, such as auth.Via for a proxy that
 // does single sign-on, signs users in to the panels too. Logging out ends only
@@ -54,7 +60,7 @@ import (
 // ctx.UserAs[*models.User]() works in Iridium's callbacks. Otherwise it is a
 // *User[U], whose ID is AuthIdentifier.
 func (p *Plugin) SignInWithLaravel[U auth.Authenticatable](opts ...SignInOption) *Plugin {
-	s := &signIn{users: laravelUsers[U]{}, limit: rate.PerMinute(5), userType: reflect.TypeFor[U]()}
+	s := &signIn{users: laravelUsers[U]{}, limit: laravelLimit, userType: reflect.TypeFor[U]()}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -85,8 +91,8 @@ func NameAsLogin() SignInOption {
 // which auth.Authenticate sends to "login" and saves as the page to return
 // to; the app's login handler ends with auth.RedirectIntended (or
 // auth.RedirectIntendedRoute), and /_iridium/login returns the user to the
-// page. Throttling sign-ins is then the app's login handler's job:
-// auth.AttemptThrottled does it.
+// page. Throttling sign-ins and asking for a two-factor code are then the
+// app's login handler's job: auth.Attempt does both.
 func UseAppLogin() SignInOption {
 	return func(s *signIn) { s.appLogin = true }
 }
@@ -124,9 +130,13 @@ func Only[U any, A ~func(ctx context.Context, user *U) error](ability A) SignInO
 }
 
 // SignInLimit sets how many failed sign-ins an email address may have from
-// one IP address on the plugin's sign-in page (rate.PerMinute(5) unless set).
-// The address's case and accents don't matter. The counts live in Laravel's
+// one IP address, or one IPv6 /64 network, on the plugin's sign-in page. The
+// email address's case and accents don't matter. The counts live in Laravel's
 // cache, so every server sharing it shares them.
+//
+// It adds to Laravel's own limit, rate.PerMinute(5), which counts the app's
+// logins (auth.Attempt) and the panels' together and always applies: a
+// stricter limit, or one over a longer time, makes a difference.
 func SignInLimit(limit rate.Limit) SignInOption {
 	return func(s *signIn) { s.limit = limit }
 }
@@ -189,6 +199,8 @@ type account interface {
 	model() any // the *U
 	iridium() (user.IUser, error)
 	verified() bool
+	// login signs the user in to the session, or, for one with two-factor
+	// authentication on, returns auth.ErrTwoFactorRequired.
 	login(r *web.Request, remember bool) error
 }
 
@@ -424,7 +436,7 @@ func (laravelUsers[U]) failed(ctx context.Context, login string, u account) {
 }
 
 // session is a request guard that signs no one in, so Laravel falls back to the
-// session's guard, which auth.Login and auth.Logout need.
+// session's guard, which auth.LoginWithTwoFactor and auth.Logout need.
 func (laravelUsers[U]) session() web.Middleware {
 	return auth.Via(func(*web.Request) (*U, error) { return nil, nil }).OrSession().Optional()
 }
@@ -484,7 +496,7 @@ func (l laravelUser[U]) login(r *web.Request, remember bool) (err error) {
 			err = fmt.Errorf("iridium: signing in a %s: %v; SignInWithLaravel[%s] needs auth.Session[%s]{} in the web middleware", name, p, name, name)
 		}
 	}()
-	return auth.Login(r, l.u, remember)
+	return auth.LoginWithTwoFactor(r, l.u, remember)
 }
 
 // mustVerifyEmail reports whether U, or *U, implements auth.MustVerifyEmail.

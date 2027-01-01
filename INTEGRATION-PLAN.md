@@ -5,8 +5,8 @@ builds the plugin, person or agent. The phases are in order, and each one says w
 four research reports behind it are in [`research/`](research/); where a report and this plan differ, the plan is
 right (§13 lists where).
 
-Since then the plugin has moved to `go.laravel.com` v0.4.0 and Iridium v0.4.1-alpha.3. Paths and line numbers below
-are still those of the versions above; a passage that v0.4.0 changed says so.
+Since then the plugin has moved to `go.laravel.com` v0.7.0 and Iridium v0.4.1-alpha.3. Paths and line numbers below
+are still those of the versions above; a passage that a later version changed says so.
 
 **Markings**
 
@@ -329,7 +329,9 @@ Goal: the spike becomes a tested package that behaves well in every Laravel proc
      itself once the body has been read (`connReader.startBackgroundRead`), so a stream or a slow handler isn't cut
      off, and nothing needs to wrap the body. A request without a body gets no deadline.
    - Laravel's limits on these routes are Iridium's own caps: `Uploads` = `MaxMultiPartFormSizeBytes`, and `Body` =
-     10 MiB, the cap `ParseRequestForm` applies to URL-encoded bodies [V `I/network/helpers/form.go:41-60`].
+     10 MiB, the cap `ParseRequestForm` applies to URL-encoded bodies [V `I/network/helpers/form.go:41-60`]. Since
+     v0.6.0 Laravel applies `Uploads` only to a form it parses itself, so the plugin holds a multipart form's `Body` to
+     that limit (`limitUploads`).
    - **Gap, closed by Laravel v0.4.0: a form body can stall before routing.** Laravel's global `SpoofMethods` reads up to 64 KiB of every
      URL-encoded or multipart POST before routing, with no deadline [V `L/middleware/spoofing.go:17,53-64`]. A
      stalled form then holds its connection until the client leaves, on Laravel's routes as on Iridium's. The plugin
@@ -563,7 +565,9 @@ session cookie today. The CSRF token and anonymous IDs rotate when the resolved 
      1. validates the form with Laravel;
      2. throttles with Laravel's `rate`, by email and IP;
      3. checks the password through the app's user provider;
-     4. calls `auth.Login(r, &user, remember)`, as the spike's `/spike/laravel-login` route already does [V];
+     4. calls `auth.Login(r, &user, remember)`, as the spike's `/spike/laravel-login` route already does [V]. Since
+        v0.6.0 that is `auth.LoginWithTwoFactor`, which has a user with two-factor authentication on enter a code on
+        the app's page first;
      5. redirects to `?to=` if that is a local path under a mount, and otherwise to the panel.
    - **`LoginURL`** points here. With `NameAsLogin()`, the route is also named `login`, so Laravel's own
      `auth.Authenticate` middleware sends the app's guests there too.
@@ -594,6 +598,9 @@ session cookie today. The CSRF token and anonymous IDs rotate when the resolved 
      laravel/go-framework#653. The key ignores case and accents. Those counts live in Laravel's cache, so they hold
      across servers. With `UseAppLogin()`, throttling is the app's login handler's job. `ConfirmPassword` counts the
      same way.
+   - Since v0.6.0 `auth.Validate` counts attempts too, five a minute, and starts over after a right password. The page
+     keeps a count of its own all the same: a user `Only` refuses would otherwise never reach the limit with the right
+     password, which tells it from a wrong one. An IPv6 client counts as its /64 network, as in Laravel since v0.5.0.
    - Keep any group-wide `Throttle` middleware off Iridium's mounts, because htmx and SSE traffic would use up the
      allowance.
 8. **The demo** switches to shared sign-in on the plugin's page, and drops Iridium's login page. The skeleton has no
@@ -632,7 +639,8 @@ session cookie.
   (`internal/signintest`, `internal/ownsessiontest`): a process's app either resolves users or keeps sessions.
 - **Two options were added.** `Only(ability)` admits only the users a Laravel ability allows. A refused password
   fails like a wrong one, and a refused user already signed in to the app gets 403 with the form to switch
-  accounts. `SignInLimit(rate.Limit)` replaces the default of 5 failures a minute.
+  accounts. `SignInLimit(rate.Limit)` replaces the default of 5 failures a minute; since Laravel v0.6.0, whose
+  own limit always applies, it adds to it.
 - **Startup checks.** `Register` returns an error for these mistakes: `VerifiedEmail` without `MustVerifyEmail`;
   `Only` for another user type; the Bare group; `NameAsLogin` with `UseAppLogin`; `Users` with
   `SignInWithLaravel`. A package can't see the final web stack, because the app's middleware applies after

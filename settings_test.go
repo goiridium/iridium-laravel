@@ -16,6 +16,7 @@ import (
 func laravelConfig() *config.Config {
 	cfg := &config.Config{}
 	cfg.App.Name = "Shop"
+	cfg.App.Locale = "fr"
 	cfg.App.Env = config.Testing
 	cfg.App.Key = "base64:J63qRTDLub5NuZvP+kb8YIorGS6qFYHKVo6u7179stY="
 	cfg.App.BasePath = "/srv/shop"
@@ -79,6 +80,9 @@ func TestConfigureFillsIridiumsDefaults(t *testing.T) {
 	if ic.AppName != "Shop" {
 		t.Errorf("AppName = %q, want Laravel's", ic.AppName)
 	}
+	if ic.AppLocale != "fr" {
+		t.Errorf("AppLocale = %q, want APP_LOCALE's fr", ic.AppLocale)
+	}
 	if ic.AppEnv != iconfig.EnvTest {
 		t.Errorf("AppEnv = %v, want test for APP_ENV=testing", ic.AppEnv)
 	}
@@ -105,6 +109,7 @@ func TestConfigureKeepsTheAppsSettings(t *testing.T) {
 	ic := iconfig.New()
 	ic.AppKey, ic.AppEncryptionKey = "own key", "own encryption key"
 	ic.AppName = "Back office"
+	ic.AppLocale = "de"
 	ic.AppEnv = iconfig.EnvDevelopment
 	ic.TimeZone = zone
 	ic.RootFileStoragePath = "/data/files"
@@ -112,7 +117,7 @@ func TestConfigureKeepsTheAppsSettings(t *testing.T) {
 	if err := configure(laravelConfig(), ic, func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
-	if ic.AppKey != "own key" || ic.AppEncryptionKey != "own encryption key" || ic.AppName != "Back office" ||
+	if ic.AppKey != "own key" || ic.AppEncryptionKey != "own encryption key" || ic.AppName != "Back office" || ic.AppLocale != "de" ||
 		ic.AppEnv != iconfig.EnvDevelopment || ic.TimeZone != zone || ic.RootFileStoragePath != "/data/files" ||
 		ic.InternalLogLevel != iconfig.LogLevelError {
 		t.Errorf("configure replaced settings the app chose: %+v", ic)

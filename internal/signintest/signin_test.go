@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	laravel "go.laravel.com"
@@ -25,6 +26,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/eventtest"
 	"go.laravel.com/hash"
+	"go.laravel.com/lang"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/rate"
@@ -79,6 +81,7 @@ var migrations = []db.Migration{{Name: "0001_create_users_table", Run: func(ctx 
 		table.Timestamp("email_verified_at").Nullable()
 		table.String("password")
 		table.Boolean("admin").Default(false)
+		table.Text("two_factor").Nullable()
 		table.RememberToken()
 		table.Timestamps()
 	})
@@ -455,6 +458,87 @@ func TestTheLimitIgnoresAccents(t *testing.T) {
 	client.Get("/whoami").AssertSee("laravel: user ") // no ID: still a guest
 	if strings.Contains(client.Get("/whoami").Body, ada.AuthIdentifier()) {
 		t.Error("a sign-in over the limit signed the user in")
+	}
+}
+
+// An IPv6 client has a whole /64 network of addresses to guess from, so the
+// limit counts the network, as Laravel's does.
+func TestTheLimitCountsAnIPv6Network(t *testing.T) {
+	client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.SignInLimit(rate.PerMinute(1))))
+	ada := createUser(t, client, "ada@example.com")
+
+	signIn(t, client.WithIP("2001:db8::1"), "/admin/login", ada.Email, "wrong")
+	signIn(t, client.WithIP("2001:db8::2"), "/admin/login", ada.Email, password)
+	client.Get("/admin/login").AssertSee("Too many login attempts")
+	signIn(t, client.WithIP("2001:db8:0:1::1"), "/admin/login", ada.Email, password)
+	client.Get("/whoami").AssertSee("laravel: user " + ada.AuthIdentifier())
+}
+
+// Laravel checks five passwords a minute whatever SignInLimit says, and
+// starts over after a right one. The page doesn't for a user Only refuses,
+// or an unlimited run of tries would tell that their password is right.
+func TestALooserLimitDoesNotTellARefusedUsersPassword(t *testing.T) {
+	admins := func(_ context.Context, u *User) error { return auth.Allow(u.Admin) }
+	for name, pass := range map[string]string{"right password": password, "wrong password": "wrong"} {
+		t.Run(name, func(t *testing.T) {
+			client := serve(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](
+				iridiumlaravel.Only(admins), iridiumlaravel.SignInLimit(rate.PerHour(100))))
+			bob := createUser(t, client, "bob@example.com")
+			for range 5 {
+				signIn(t, client, "/admin/login", bob.Email, pass)
+				client.Get("/admin/login").AssertSee("These credentials do not match our records.")
+			}
+			signIn(t, client, "/admin/login", bob.Email, pass)
+			client.Get("/admin/login").AssertSee("Too many login attempts")
+		})
+	}
+}
+
+// The app's own login and the panels' share Laravel's limit. Its error is on
+// auth.Session's Username, and shows on this page's email field all the same.
+func TestTheAppsFailedLoginsCountOnThePanelsToo(t *testing.T) {
+	client := serveWith(t, iridiumlaravel.New(adminApp).SignInWithLaravel[User](), laravel.Options{
+		Middleware: func(m *laravel.Middleware, _ *config.Config) { m.Web.Append(auth.Session[User]{Username: "name"}) },
+	}, func(route *routing.Router) {
+		route.Get("/guess", func(r *web.Request) *web.Response {
+			if err := auth.Attempt(r, "ada@example.com", "wrong", false); err != nil {
+				return web.Text("refused")
+			}
+			return web.Text("signed in")
+		})
+	})
+	createUser(t, client, "ada@example.com", func(u *User) { u.Name = "ada@example.com" })
+	for range 5 {
+		client.Get("/guess").AssertSee("refused")
+	}
+	signIn(t, client, "/admin/login", "ada@example.com", password)
+	client.Get("/admin/login").AssertSee("Too many login attempts")
+}
+
+// Laravel's messages come in the request's language, from the app's
+// translations.
+// The sign-in page is in the request's language: Iridium's own text, and
+// Laravel's messages as the app translates them.
+func TestTheSignInPageIsInTheRequestsLanguage(t *testing.T) {
+	plugin := iridiumlaravel.New(adminApp).SignInWithLaravel[User](iridiumlaravel.SignInLimit(rate.PerMinute(1)))
+	client := serveWith(t, plugin, laravel.Options{
+		Translations: fstest.MapFS{"fr.json": {Data: []byte(`{
+			"Remember me": "Se souvenir de moi",
+			"These credentials do not match our records.": "Ces identifiants sont inconnus.",
+			"Too many login attempts. Please try again in :seconds seconds.": "Trop de tentatives. Attendez :seconds secondes."
+		}`)}},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[User]{}, web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+				return next(r.WithContext(lang.WithLocale(r.Context(), "fr")))
+			}))
+		},
+	})
+	signIn(t, client, "/admin/login", "ada@example.com", "wrong")
+	client.Get("/admin/login").AssertSee("Ces identifiants sont inconnus.").
+		AssertSee("Bon retour").AssertSee("Adresse e-mail").AssertSee("Mot de passe").AssertSee("Se souvenir de moi")
+	signIn(t, client, "/admin/login", "ada@example.com", "wrong")
+	if page := client.Get("/admin/login").Body; !regexp.MustCompile(`Trop de tentatives\. Attendez [1-9]\d* secondes\.`).MatchString(page) {
+		t.Errorf("the sign-in page doesn't say how long to wait in French:\n%s", page)
 	}
 }
 

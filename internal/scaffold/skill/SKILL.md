@@ -26,7 +26,8 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 - `SignInWithLaravel[U]()`: Laravel's session signs users in, on the plugin's page at `/admin/login`, or the app's own with `UseAppLogin()`. `Only(ability)` limits who may use the panels; `VerifiedEmail()`, `NameAsLogin()` and `SignInLimit(...)` adjust the page.
 - In Iridium callbacks, `ctx.UserAs[*models.User]()` gives the Laravel user when `*models.User` implements Iridium's `user.IUser` (`GetID() string`, such as `user.FormatID(u.ID)`), and `ctx.UserAs[*iridiumlaravel.User[models.User]]()` otherwise.
-- `Users(users)` has Iridium sign users in itself (its `sessionguard`), from Laravel's user store.
+- Two-factor authentication: a user who turned it on goes from the plugin's page to the app's own for the code, the route named `two-factor.challenge`, whose handler ends with `auth.RedirectIntendedRoute(...)` and so returns to the panel. An app without a login of its own adds `NameAsLogin()`, since that page sends an expired challenge to `login`.
+- `Users(users)` has Iridium sign users in itself (its `sessionguard`), from Laravel's user store. It asks for a password only, so users with two-factor authentication on can't sign in with it.
 
 ## Authorization
 

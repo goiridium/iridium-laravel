@@ -46,6 +46,11 @@ func configure(cfg *config.Config, ic *iconfig.IridiumConfig, warn func(msg stri
 	if ic.AppName == "" || ic.AppName == defaults.AppName {
 		ic.AppName = cfg.App.Name
 	}
+	// Laravel's own messages in the panels, such as its rules', are in
+	// APP_LOCALE too. Iridium uses English for a language it doesn't have.
+	if cfg.App.Locale != "" && (ic.AppLocale == "" || ic.AppLocale == defaults.AppLocale) {
+		ic.AppLocale = cfg.App.Locale
+	}
 	if ic.AppEnv == iconfig.EnvProduction {
 		// Iridium's ParseEnv knows Laravel's names (local, testing).
 		env, known := iconfig.ParseEnv(string(cfg.App.Env))

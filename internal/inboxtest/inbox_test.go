@@ -227,7 +227,7 @@ type note struct {
 	Message iridiumlaravel.Message
 }
 
-func (n note) Messages(*User) (lnotification.Messages, error) {
+func (n note) Messages(context.Context, *User) (lnotification.Messages, error) {
 	return lnotification.Messages{Channels: []any{n.Message}}, nil
 }
 

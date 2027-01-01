@@ -235,7 +235,7 @@ func changed(n int64, err error) error {
 // Messages.Channels: NotificationChannel keeps it in the recipient's inbox,
 // shows it as a toast on the pages they have open, or both.
 //
-//	func (n PostsPublished) Messages(u *models.User) (notification.Messages, error) {
+//	func (n PostsPublished) Messages(ctx context.Context, u *models.User) (notification.Messages, error) {
 //		return notification.Messages{Channels: []any{iridiumlaravel.Message{
 //			Title: "Your posts are live", Type: "success", Inbox: true, Toast: true,
 //		}}}, nil

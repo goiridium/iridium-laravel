@@ -18,6 +18,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
+	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
@@ -49,6 +50,8 @@ type User struct {
 	Suspended     bool      `json:"suspended"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+
+	TwoFactor *crypt.Encrypted[auth.TwoFactorCredentials] `json:"-"`
 }
 
 func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
@@ -60,18 +63,30 @@ func (u User) AuthRememberToken() string {
 	return *u.RememberToken
 }
 
+func (u User) TwoFactorAccount() string { return u.Email }
+func (u User) TwoFactorCredentials() *auth.TwoFactorCredentials {
+	if u.TwoFactor == nil {
+		return nil
+	}
+	return &u.TwoFactor.Value
+}
+
 // activeUsers is the app's Users provider: suspended users can't sign in,
-// and are signed out.
+// and are signed out. It returns a query's error as it is for a user it
+// doesn't find, as Laravel's docs do.
 type activeUsers struct{ auth.ModelUsers[User] }
 
 func (activeUsers) Find(ctx context.Context, id string) (*User, error) {
 	u, err := model.Query[User]().WhereEq("suspended", false).Find(ctx, id)
-	return auth.Found(&u, err)
+	return &u, err
 }
 
 func (activeUsers) FindForLogin(ctx context.Context, login string) (*User, error) {
-	u, err := model.Query[User]().WhereEq("suspended", false).WhereEq("email", login).First(ctx)
-	return auth.Found(&u, err)
+	u, err := model.Query[User]().WhereEq("email", login).First(ctx)
+	if err == nil && u.Suspended {
+		return nil, auth.ErrUserNotFound
+	}
+	return &u, err
 }
 
 const password = "correct horse battery staple"
@@ -83,6 +98,7 @@ var migrations = []db.Migration{{Name: "0001_create_users_table", Run: func(ctx 
 		table.String("email").Unique()
 		table.String("password")
 		table.Boolean("suspended").Default(false)
+		table.Text("two_factor").Nullable()
 		table.RememberToken()
 		table.Timestamps()
 	})
@@ -213,6 +229,33 @@ func TestTheAppsUsersProviderDecidesWhoSignsIn(t *testing.T) {
 	if !strings.HasPrefix(other.WithoutRedirects().Get("/admin/reports").Header.Get("Location"), "/admin/login") {
 		t.Error("a suspended user's session still opens the panel")
 	}
+	client.AssertNothingReported()
+}
+
+// Iridium's sign-in asks for a password only, so a user with two-factor
+// authentication on can't sign in with it, and turning it on ends the
+// sessions they have, as it does Laravel's.
+func TestTwoFactorUsersCantSignInWithAPasswordAlone(t *testing.T) {
+	client := serve(t)
+	ada := createUser(t, client, "ada@example.com")
+	if got := signIn(t, client, "/admin/login", ada.Email, password).Header.Get("HX-Redirect"); got != "/admin" {
+		t.Fatalf("signing in went to %q, want /admin", got)
+	}
+	client.Get("/admin/_test/user").AssertSee("iridium: user")
+
+	credentials, err := auth.GenerateTwoFactorCredentials(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Update(client.Context(), &ada, db.Values{"two_factor": new(crypt.NewEncrypted(credentials))}); err != nil {
+		t.Fatal(err)
+	}
+	client.Get("/admin/_test/user").AssertSee("iridium: guest")
+	other := client.NewBrowser()
+	if got := signIn(t, other, "/admin/login", ada.Email, password).Header.Get("HX-Redirect"); got != "" {
+		t.Errorf("a password alone signed in a user with two-factor authentication on, going to %q", got)
+	}
+	other.Get("/admin/_test/user").AssertSee("iridium: guest")
 }
 
 func TestUsersAndSignInWithLaravelDontMix(t *testing.T) {
