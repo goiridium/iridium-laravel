@@ -2,7 +2,8 @@
 
 This file is for an agent building a **Laravel for Go application with Iridium admin panels**, from an empty folder or
 in an app that exists. Installing the plugin writes it into the app as `iridium-laravel-agents.md`. Working on the
-plugin itself? Read its [README](https://github.com/goiridium/iridium-laravel#readme) instead.
+plugin itself? Read its [contributor notes](https://github.com/goiridium/iridium-laravel/blob/main/CONTRIBUTING.md)
+instead.
 
 The plugin, `github.com/goiridium/iridium-laravel`, serves [Iridium](https://goiridium.dev)'s admin panels from a
 Laravel app, on Laravel's own router, database, users, policies, queue and disks. You write models, migrations and
@@ -13,7 +14,7 @@ policies as in any Laravel app, and the panels use them.
 | For | Read |
 |---|---|
 | Laravel | The skills in `.agents/skills/`, and the full docs: `.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh` prints their folder |
-| The plugin | `.agents/skills/iridium-admin-panels/SKILL.md`: every option, with its rules. For longer examples, `README.md` in the folder that `go list -m -f '{{.Dir}}' github.com/goiridium/iridium-laravel` prints |
+| The plugin | `.agents/skills/iridium-admin-panels/SKILL.md`: every option, with its rules. [Its docs](https://docs.goiridium.dev/v1/laravel/) have longer examples, online |
 | Iridium | `iridium.md` beside that skill: resources, tables, forms, pages and actions. [Some of it works differently here](#what-works-differently-here) |
 
 Don't guess from Laravel for PHP. The names match, but often not the arguments: `Constrained()` takes no table name.

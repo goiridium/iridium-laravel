@@ -183,6 +183,15 @@ The plugin is ported on `claude/iridium-core-redesign`, unbuilt and untested whi
 | D9 | Under `RefreshDatabase`, Iridium's separate GORM pool can't see the test database | [R runtime §9] | Phase 1, done |
 | D10 | Iridium's own recovery logs its panics, so they never reach Laravel's error reporting | [R runtime §5] | Phase 8, done |
 
+**Also found by the spike, and fixed in Phase 0:**
+
+- **Timestamps.** GORM wrote local time (`... -0500 EST`); Laravel writes UTC. The plugin sets GORM's `NowFunc` to UTC,
+  and Laravel's SQLite driver sets `_time_format=sqlite`. Rows written before the fix keep the old format.
+- **`/favicon.ico`.** Iridium up to `v0.4.0-alpha.2` always registered it and answered 404 without one, hiding Laravel's
+  `public/favicon.ico`. It isn't mounted unless `.Favicon()` is called.
+- **Trailing slashes.** Laravel trims them before the handler sees the path, so ServeMux redirected `/static/assets/`
+  to itself. Static prefixes are mounted only as `{path...}`.
+
 ## 4. Facts the design rests on
 
 - **F1. Laravel scopes every request before routing, in the Bare group too.** So `db.From(r.Context())`, `auth.ID`,
@@ -1081,6 +1090,7 @@ and says where it went; the details below are the drafts as first written.
 | C13 | Dropped. It was a `ClientAddress` hook for login throttling behind `*` proxies; the plugin hands Iridium Laravel's client address instead (Phase 0, item 5) | – | – | – |
 | C14 | A broker call that closes one user's streams | S | Q9 | waits on Q9 |
 | C15 | `notification.StoreBinder`, `ContextBinder`, `Bind` and `Notification.PersistContext`; the inbox routes, the bell and persisted actions bind the request's context | S | Phase 7 | #89: the store's methods and `Persist(ctx, ...)` take the context |
+| C16 | `ctxrules.PathOf` finds a field by its Go path, through layouts; `ctxrules.ErrNoField` | S | Phase 5 | Iridium v0.4.0-alpha.2 |
 
 **C1 in detail** [R auth §1]:
 - **`RequireUserAccount`, when a resolver is set:**
