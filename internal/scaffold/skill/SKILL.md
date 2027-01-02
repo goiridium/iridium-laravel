@@ -18,6 +18,26 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 
 - `laraveldriver.New[models.Post]()` reads and writes Laravel models, on the request's database and transaction; model events fire as they do for `model.Create`, `model.Update` and `model.Delete`.
 - Narrow what a user finds with `WithQueryContext(func(ctx context.Context, q *model.Builder[models.Post]) *model.Builder[models.Post] { ... })`, for example by `models.CurrentUser(ctx)`. A selection for a bulk action keeps only rows the user can find.
+- A relationship's column, such as `TextColumn("User.Name")`, shows as it is. `Searchable()`, `Sortable()` or a filter on it answers 500 until the resource's `driver.go` has a query for it, with `WithSearch`, `WithSort` or `WithFilter`:
+
+  ```go
+  // driver is github.com/goiridium/iridium/core/driver, and db go.laravel.com/db
+  var records = laraveldriver.New[models.Post]().
+  	WithSearch("User.Name", func(q *model.Builder[models.Post], s driver.Search) *model.Builder[models.Post] {
+  		return q.HasWhere("user", func(users *model.Builder[models.User]) *model.Builder[models.User] {
+  			return users.WhereContains("name", s.Value)
+  		})
+  	}).
+  	WithSort("User.Name", func(q *model.Builder[models.Post], s driver.Sort) *model.Builder[models.Post] {
+  		name := db.Table("users").Select("name").WhereColumn("users.id", "=", "posts.user_id")
+  		if s.Direction.Desc() {
+  			return q.OrderBySubDesc(name)
+  		}
+  		return q.OrderBySub(name)
+  	})
+  ```
+
+- Dates are `time.Time` in the model: Iridium shows Laravel's `date.Date` blank, and can't save it.
 - `Saves[models.Comment]("Comments")` on the driver saves a relationship a form edits: the rows of has_many, has_one and belongs_to, and for a many-to-many which records are linked, never the records themselves. A form's list is the whole list, so a row gone from it is deleted or unlinked; a form with its own `FillModel` must read the relationships it edits.
 - Many-to-many: `Saves[models.Tag]("Tags", visibleTags)`, where the optional scope has the shape of `WithQueryContext`'s: users then see and link only those tags, and links to the others stay. Iridium has no field that picks related records: use `FormRepeater("Tags").Deletable().Schema(FormSelect("ID").Label("Tag").Required().OptionsFn(...))` with `ctx.Save()`, offering only the tags the scope keeps. The plugin's README has the form with one multi-select. A change of links alone fires no model event: call `iridiumlaravel.Refresh`.
 - In an Iridium callback, `ctx.GetRequest().Context()` is the Laravel request's context: pass it to `model`, `db`, `queue` and `storage` calls.
@@ -57,7 +77,7 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 ## Notifications and queued work
 
 - `Notifications()` gives users an inbox in the panels. From Laravel, send a notification whose `Messages` include `Channels: []any{iridiumlaravel.Message{Title: "...", Type: "success", Inbox: true, Toast: true}}`. From Iridium code, `notification.New("...").Persist(ctx, user)` with the request's context.
-- A bulk action queues its work: `iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{UserID: me.GetID(), Title: "Published 3 posts", Refresh: []string{"posts"}})`, or `StartWorkflow`. Jobs carry IDs, not models, and are in `jobs.All`. `Done`'s user is told in their inbox and with a toast; toast "queued" in the action itself with `notification.New("...").Send(ctx)`.
+- A bulk action's callback gets a `*ctxtable.TableBulkAction[models.Post]`, with the selected records in `ctx.Models`. Do quick work there, then call `ctx.RefreshTable()`. Queue slow work: `iridiumlaravel.DispatchBatch(ctx, "Publish posts", jobs, iridiumlaravel.Done{UserID: me.GetID(), Title: "Published 3 posts", Refresh: []string{"posts"}})`, or `StartWorkflow`. Jobs carry IDs, not models, and are in `jobs.All`. `Done`'s user is told in their inbox and with a toast; toast "queued" in the action itself with `notification.New("...").Send(ctx)`.
 - `iridiumlaravel.Progress("posts")` in a job's `Middleware() []queue.Middleware` refreshes those components as each job finishes.
 
 ## Failed jobs and workflow runs
@@ -76,7 +96,7 @@ Iridium is a Go framework for admin panels; the `github.com/goiridium/iridium-la
 ## Testing
 
 - Write feature tests with the app's `tests.New(t)`: `client.NewBrowser().ActingAs(&user)` signs that user in to the panels too.
-- Iridium's forms and actions post as htmx does: load the page, then post to the action with `HX-Request: true` and the page's `X-CSRF-Token` response header. A form is posted to its page's path and `/form/action`, and also needs the value of the page's hidden `_iridium_state` field: `iridium-laravel-agents.md` has a `submit` helper.
+- Iridium's forms and actions post as htmx does: load the page, then post with `HX-Request: true` and the page's `X-CSRF-Token` response header, to the page's path and `/form/action`, `/actions/table/actions/{id}/{action}` (a row's), `/table/bulk-actions/{action}` (with `ids` as `["7","8"]`) or `/header-actions/{action}`. A form also needs the value of the page's hidden `_iridium_state` field, and every one of its fields. `iridium-laravel-agents.md` has helpers for both, `submit` and `press`.
 - Toasts and refreshes go over the user's event stream: watch `plugin.App().Broker().Relay(func(e sse.Envelope) {...})` to assert on them (`e.UserID` is the user's `GetID()`, a string). The response to an htmx request ends with the toasts it sent, too, but encoded in a comment.
 - `iridiumtest.NewFakeS3(t, bucket).Env()` gives an `s3` disk on an in-memory bucket.
 - A process serves one Iridium app, built from the first app's plugin options.

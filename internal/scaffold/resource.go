@@ -290,13 +290,13 @@ import (
 	"{{.ModelImport}}"
 )
 
-var driver = laraveldriver.New[{{.Model}}]()
+var records = laraveldriver.New[{{.Model}}]()
 
 // Driver is the driver every table, form and page of this resource uses: it
 // reads and writes {{.Model}} through Laravel's database, in each request's
 // context. Narrow what a user finds with WithQueryContext.
 func Driver() *laraveldriver.Driver[{{.Model}}] {
-	return driver
+	return records
 }
 `
 

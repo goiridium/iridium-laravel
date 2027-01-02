@@ -296,7 +296,9 @@ func TestMakeResourceAddsAResourceToThePanel(t *testing.T) {
 			t.Errorf("resource.go lacks %q:\n%s", want, resource)
 		}
 	}
-	if driver := read(t, p, dir+"driver.go"); !strings.Contains(driver, "var driver = laraveldriver.New[models.BlogPost]()") {
+	// A variable called driver would keep the package from importing
+	// Iridium's driver, which DefaultSort("CreatedAt", driver.Descending) needs.
+	if driver := read(t, p, dir+"driver.go"); !strings.Contains(driver, "var records = laraveldriver.New[models.BlogPost]()") {
 		t.Errorf("driver.go isn't on laraveldriver:\n%s", driver)
 	}
 	panel := read(t, p, "iridium/panels/admin_panel.go")

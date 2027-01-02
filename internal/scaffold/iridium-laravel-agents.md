@@ -13,7 +13,7 @@ policies as in any Laravel app, and the panels use them.
 | For | Read |
 |---|---|
 | Laravel | The skills in `.agents/skills/`, and the full docs: `.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh` prints their folder |
-| The plugin | `.agents/skills/iridium-admin-panels/SKILL.md`: every option, with its rules |
+| The plugin | `.agents/skills/iridium-admin-panels/SKILL.md`: every option, with its rules. For longer examples, `README.md` in the folder that `go list -m -f '{{.Dir}}' github.com/goiridium/iridium-laravel` prints |
 | Iridium | `iridium.md` beside that skill: resources, tables, forms, pages and actions. [Some of it works differently here](#what-works-differently-here) |
 
 Don't guess from Laravel for PHP. The names match, but often not the arguments: `Constrained()` takes no table name.
@@ -56,6 +56,7 @@ run on in production. For SQLite instead:
 1. In `bootstrap/app.go`, replace `postgres.Driver` with `sqlite.Driver`, and its import with `go.laravel.com/db/sqlite`.
 2. In `.env`, set `DATABASE_URL=sqlite:storage/database.sqlite`.
 3. Run `go mod tidy`.
+4. Add `/storage/*.sqlite*` to `.gitignore`, or the database gets committed.
 
 ```sh
 laravel migrate
@@ -245,8 +246,9 @@ laravel iridium:make-resource Post
 ```
 
 This writes `iridium/resources/post_resource/`, adds it to the panel, and runs `go generate` for the typed helpers
-(`Table`, `TextColumn`, `FormInput`, ...). It lists every field it can show, with no gates, so the result is a start.
-In `resource.go`, choose what people see and edit:
+(`Table`, `TextColumn`, `FormInput`, ...). The result is a start: it has no gates, and it lists only text, numbers,
+booleans and times. Add a field with a type of its own, such as `Status OrderStatus`, yourself. In `resource.go`, choose
+what people see and edit:
 
 ```go
 func ListTable() *PostTable {
@@ -283,13 +285,17 @@ func RecordForm() *PostForm {
 }
 ```
 
+`Searchable()` and `Sortable()` work on the model's own columns. On a relationship's, such as `User.Name`, they answer
+500 until `driver.go` has a query for each. The skill shows both, `WithSearch` and `WithSort`.
+
 `Details()` is the record's own page. Shape it the same way: `DisplayText("CreatedAt").Label("Created").DateTime()`.
 
 `resource.go` needs these imports as well as the generated ones: `"app/policies"`, `"go.laravel.com/model"`,
 `"github.com/goiridium/iridium/core/context/ctxtable"` and `iridiumlaravel "github.com/goiridium/iridium-laravel"`.
 
-**The form leaves out foreign keys.** If a model needs one, creating a record answers 500 with a foreign key error until
-something sets it. Here that is the model's `Creating` hook. For a key that people choose, add a select:
+**The form leaves out keys, times and pointers.** If a model needs a foreign key, creating a record answers 500 with a
+foreign key error until something sets it. Here that is the model's `Creating` hook. For a key that people choose, add a
+select:
 
 ```go
 // In RecordForm's Schema
@@ -311,9 +317,42 @@ func authors(ctx FieldContext) ([]Pair, error) {
 }
 ```
 
+**Statuses, dates and money** need lines of their own. For an order with a `Status OrderStatus`, a
+`PlacedOn time.Time` and a `TotalCents int64`:
+
+```go
+// In ListTable's Columns. display is github.com/goiridium/iridium/core/field/display
+BadgeColumn("Status").Options(statuses).VariantFn(func(ctx TableCellContext) (display.BadgeVariant, error) {
+	if ctx.Value == string(models.Paid) {
+		return display.BadgeSuccess, nil
+	}
+	return display.BadgeWarning, nil
+}),
+TextColumn("PlacedOn").Label("Placed").Date().Sortable(),
+TextColumn("TotalCents").Label("Total").StateFnAs(func(cents int64, _ TableCellContext) (string, error) {
+	return number.Cents(cents, "USD"), nil // go.laravel.com/number
+}),
+
+// In RecordForm's Schema
+FormSelect("Status").Options(statuses).Required(),
+FormTime("PlacedOn").Label("Placed").Required(),
+FormInput("TotalCents").Label("Total in cents").Integer().Required().MinValue(0),
+```
+
+```go
+var statuses = []Pair{
+	collections.Option(string(models.Pending), "Pending"),
+	collections.Option(string(models.Paid), "Paid"),
+}
+```
+
+- Use `time.Time` for a date, never Laravel's `date.Date`. Iridium shows a `date.Date` blank, and saving one fails.
+- Iridium's own `Money("USD")` takes dollars. Given cents, it shows a hundred times too much.
+
 ### 7. Gate it
 
-Give the resource and each of its pages the policy that decides, in `New`:
+Give the resource and each of its pages the policy that decides, in `New`. This one also has a button for a new post,
+which the generated list lacks:
 
 ```go
 func New() PostResource {
@@ -328,6 +367,18 @@ func New() PostResource {
 		return view.URL(ctx.Request)
 	}))).
 		Authorize(iridiumlaravel.Record(policies.UpdatePost))
+	list.HeaderActions(
+		Action("New post").
+			Authorize(iridiumlaravel.Page(policies.CreatePost())).
+			Callback(func(ctx *ctxpanel.PanelPage) error {
+				url, err := create.URL(ctx.Request)
+				if err != nil {
+					return err
+				}
+				ctx.Redirect(url)
+				return nil
+			}),
+	)
 	view.HeaderActions(
 		RecordAction("Edit").
 			Authorize(iridiumlaravel.Record(policies.UpdatePost)).
@@ -353,6 +404,8 @@ func New() PostResource {
 | `iridiumlaravel.Record(policies.UpdatePost)` | A record's page or header action | The policy function itself |
 | `iridiumlaravel.Row(policies.DeletePost)` | A row action | The policy function itself |
 | `iridiumlaravel.Bulk(policies.DeletePost)` | A bulk action: every selected record must pass | The policy function itself |
+
+A bulk action's callback gets a `*ctxtable.TableBulkAction[models.Post]`, with the selected posts in `ctx.Models`.
 
 A user who may see only some of the rows needs more than a gate. Narrow the query in the resource's `driver.go`, with
 `WithQueryContext`. Table filters and hidden buttons protect nothing: their routes can still be requested.
@@ -406,15 +459,24 @@ func TestAdminsWritePosts(t *testing.T) {
 func TestAdminsChangeOnlyTheirOwnPosts(t *testing.T) {
 	client := tests.New(t)
 	admin := client.Create(factories.User, isAdmin)
-	post := client.Create(factories.Post) // the factory gives it an author of its own
+	own := client.Create(factories.Post.For(admin))
+	other := client.Create(factories.Post) // the factory gives it an author of its own
+	browser := client.NewBrowser().ActingAs(&admin)
 
-	client.NewBrowser().ActingAs(&admin).Get(fmt.Sprintf("/admin/post/%d/edit", post.ID)).AssertForbidden()
+	browser.Get(fmt.Sprintf("/admin/post/%d/edit", other.ID)).AssertForbidden()
+	press(t, browser, "/admin/post", fmt.Sprintf("/actions/table/actions/%d/delete", other.ID), nil).AssertForbidden()
+	press(t, browser, "/admin/post", fmt.Sprintf("/actions/table/actions/%d/delete", own.ID), nil).AssertOK()
+
+	client.AssertModelExists(&other)
+	client.AssertModelMissing(&own)
 }
 
 var formState = regexp.MustCompile(`name="_iridium_state" value="([^"]*)"`)
 
-// submit posts the Iridium form on page with values, as the browser does. A
-// switch is "true" or "false", and one left out of values is saved as off.
+// submit posts the Iridium form on page, as the browser does. Give it every
+// field of the form, the empty ones too: most answer 400 when they're left out,
+// and a switch is saved as off. A switch is "true" or "false", and a date
+// "2027-01-31T00:00:00Z".
 func submit(t *testing.T, browser *laraveltest.Client, page string, values url.Values) *webtest.Response {
 	t.Helper()
 	loaded := browser.Get(page).AssertOK()
@@ -423,15 +485,35 @@ func submit(t *testing.T, browser *laraveltest.Client, page string, values url.V
 		t.Fatalf("no Iridium form on %s", page)
 	}
 	values.Set("_iridium_state", html.UnescapeString(state[1]))
+	return send(browser, loaded, page+"/form/action", values)
+}
+
+// press posts to an action on page, as its button does.
+func press(t *testing.T, browser *laraveltest.Client, page, action string, values url.Values) *webtest.Response {
+	t.Helper()
+	return send(browser, browser.Get(page).AssertOK(), page+action, values)
+}
+
+// send posts values to path the way htmx does from the page loaded.
+func send(browser *laraveltest.Client, loaded *webtest.Response, path string, values url.Values) *webtest.Response {
 	return browser.
 		WithHeader("HX-Request", "true").
 		WithHeader("X-CSRF-Token", loaded.Header.Get("X-CSRF-Token")).
-		Post(page+"/form/action", values)
+		Post(path, values)
 }
 ```
 
+Each action has an address, made from its name: `Mark as paid` is `mark-as-paid`.
+
+| To test | Use |
+|---|---|
+| A row's action | `press(t, browser, "/admin/post", "/actions/table/actions/7/delete", nil)` |
+| A bulk action | ``press(t, browser, "/admin/post", "/table/bulk-actions/publish", url.Values{"ids": {`["7","8"]`}})`` |
+| A button at the top of a page | `press(t, browser, "/admin/post/7/view", "/header-actions/edit", nil)` |
+| What the table finds | `browser.Get("/admin/post/table/data?search=hello&sort[Title]=asc")`, and `filter[Status]=paid` for a filter |
+
 ```sh
-gofmt -l . && go vet ./... && go test ./...
+go fmt ./... && go vet ./... && go test ./...
 ```
 
 ### 9. Look at it
@@ -441,8 +523,12 @@ laravel db:seed
 laravel serve                   # or laravel dev, which also runs a queue worker and Vite
 ```
 
-Open <http://localhost:8000/admin> and sign in as `test@example.com`, password `password`. With no browser, check that a
-guest is sent to the sign-in page: `curl -sI localhost:8000/admin` answers 303 with `Location: /admin/login?to=%2Fadmin`.
+Open <http://localhost:8000/admin> and sign in as `test@example.com`, password `password`. With no browser, check that
+a guest is sent to the sign-in page: `curl -sI localhost:8000/admin` answers 303 with
+`Location: /admin/login?to=%2Fadmin`.
+
+The panel opens on Iridium's sample dashboard. In `iridium/panels/admin_panel.go`, put a page of the app's own in place
+of `example.GetDefaultDashboard()`, or take it out: `/admin` then opens the first page the user may see.
 
 For each model after this one, repeat steps 5 to 8.
 
@@ -484,6 +570,7 @@ the same here. These parts aren't:
 | `AppKey`, `AppEnv` and `AppName` set in code | They come from `.env`: `APP_KEY`, `APP_ENV`, `APP_NAME`, `APP_LOCALE` |
 | `gormdriver`, and models with `gorm` tags | `laraveldriver`, and Laravel's models, with their hooks, scopes and events |
 | `sessionguard`, a user provider and a login page | `SignInWithLaravel`: Laravel's session, on the plugin's page at `/admin/login` |
+| `ctx.UserAs[*models.User]()` | `models.CurrentUser(ctx.GetRequest().Context())` |
 | An `access` package of checks | The app's policies, through `iridiumlaravel.Page`, `Record`, `Row`, `Bulk` and `For` |
 | Uploads in a folder, and a janitor to start | `laravelfiles.Disk("public")`, on any Laravel disk. The plugin clears abandoned uploads |
 | `app.Broker()` after a background write | `iridiumlaravel.Live[models.Post]("posts")` in `listeners.All`, or `iridiumlaravel.Refresh` |

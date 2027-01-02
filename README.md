@@ -419,8 +419,9 @@ func TestAdminsSeeThePosts(t *testing.T) {
 ```
 
 - Iridium's forms and actions post as htmx does: load the page, then post with `HX-Request: true` and the page's
-  `X-CSRF-Token` response header. A form is posted to its page's path and `/form/action`, with the page's hidden
-  `_iridium_state` field too; [AGENTS.md](AGENTS.md#8-test-it) has a helper for it.
+  `X-CSRF-Token` response header. A form is posted to its page's path and `/form/action`, with every one of its fields
+  and the page's hidden `_iridium_state` field; [AGENTS.md](AGENTS.md#8-test-it) has helpers for forms and actions, and
+  the actions' addresses.
 - Toasts and refreshes go over the user's event stream: `plugin.App().Broker().Relay(fn)` sees them. The response to
   an htmx request ends with the toasts it sent, too, encoded in a comment.
 - `iridiumtest.NewFakeS3(t, bucket)` is an in-memory bucket; its `Env()` points the `s3` disk at it.
@@ -469,6 +470,8 @@ C5 (a form `Validate` hook and `FieldErrors`) was dropped: `laravelrules` checks
 
 ## Known gaps
 
+- **Laravel's `date.Date` doesn't work in a panel.** Iridium's tables and forms know `time.Time` only: a `date.Date`
+  shows blank, and saving one fails. Use `time.Time` in the model, for a `date` column too.
 - **Open event streams outlive a Laravel logout** until the browser next asks a panel for something: a second later
   its streams end, and reconnect as whoever is signed in then (plan, Q9).
 - **The relay is the database only.** A Redis relay can follow when an app needs lower latency; toasts and
